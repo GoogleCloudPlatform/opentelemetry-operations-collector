@@ -37,6 +37,17 @@ const (
 
 // Enables Windows Event Log collection for the specified channels.
 //
+// Emitted LogRecord Contract:
+//   - `LogRecord.body` is a string containing the native Windows Event XML
+//     conforming to Microsoft's EventSchema
+//     (`http://schemas.microsoft.com/win/2004/08/events/event`), rendered without
+//     local `EvtFormatMessage` `<RenderingInfo>` expansion.
+//   - `LogRecord.time_unix_nano` is populated from
+//     `/Event/System/TimeCreated/@SystemTime`.
+//   - `LogRecord.severity_number` and `LogRecord.severity_text` are mapped from
+//     `/Event/System/Level` (or `/Event/RenderingInfo/Level` when already
+//     embedded in the event).
+//
 // Evaluation & Deduplication Semantics:
 //   - At least one non-empty channel name is required; a policy with no channels
 //     is invalid and ignored (fail-open).

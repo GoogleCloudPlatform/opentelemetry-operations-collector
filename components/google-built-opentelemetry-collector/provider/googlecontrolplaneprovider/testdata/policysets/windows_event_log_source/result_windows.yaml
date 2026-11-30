@@ -222,6 +222,7 @@ receivers:
             - otelcol-google
         ignore_channel_errors: true
         max_reads: 500
+        raw: true
         storage: file_storage/googlecontrolplane
         suppress_rendering_info: true
     windowseventlog/microsoft-windows-sysmon_operational_6ebeeb3b09fcec02:
@@ -230,6 +231,7 @@ receivers:
             - otelcol-google
         ignore_channel_errors: true
         max_reads: 500
+        raw: true
         storage: file_storage/googlecontrolplane
         suppress_rendering_info: true
     windowseventlog/security_c3a409ae6f7ebfb4:
@@ -238,6 +240,7 @@ receivers:
             - otelcol-google
         ignore_channel_errors: true
         max_reads: 500
+        raw: true
         storage: file_storage/googlecontrolplane
         suppress_rendering_info: true
     windowseventlog/system_d621c1a7169f2ca5:
@@ -246,6 +249,7 @@ receivers:
             - otelcol-google
         ignore_channel_errors: true
         max_reads: 500
+        raw: true
         storage: file_storage/googlecontrolplane
         suppress_rendering_info: true
 service:

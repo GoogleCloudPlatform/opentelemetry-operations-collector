@@ -482,16 +482,31 @@ func makePolicySet[T any](
 	errs := make([]error, 0, len(inputs))
 	seenInputs := make(map[string]T, len(inputs))
 	conflicted := make(map[string]bool)
-	failedIDs := make(map[string]PolicyClass)
+	failedIdx := make(map[string]int)
+
+	mergeFailedClass := func(idx int, class PolicyClass) {
+		if ps.FailedPolicies[idx].Class != class {
+			ps.FailedPolicies[idx].Class = ""
+		}
+	}
 
 	recordConflict := func(id string, class PolicyClass) {
 		if conflicted[id] {
+			if idx, ok := failedIdx[id]; ok {
+				mergeFailedClass(idx, class)
+			}
 			return
 		}
 		conflicted[id] = true
 		delete(ps.Policies, id)
 		conflictErr := fmt.Errorf("%w: %w: %q", ErrPolicyFailedValidation, ErrDuplicatePolicyID, id)
 		errs = append(errs, conflictErr)
+		if idx, ok := failedIdx[id]; ok {
+			mergeFailedClass(idx, class)
+			ps.FailedPolicies[idx].Err = errors.Join(ps.FailedPolicies[idx].Err, conflictErr)
+			return
+		}
+		failedIdx[id] = len(ps.FailedPolicies)
 		ps.FailedPolicies = append(ps.FailedPolicies, FailedPolicy{
 			ID:    id,
 			Class: class,
@@ -502,43 +517,42 @@ func makePolicySet[T any](
 	for i, in := range inputs {
 		p, class, err := load(i, in)
 		if err != nil {
-			id, hasExplicitID := explicitIDOf(in)
-			failedID := id
-			if !hasExplicitID {
-				failedID = fmt.Sprintf("index_%d", i)
-			}
 			errs = append(errs, err)
-			ps.FailedPolicies = append(ps.FailedPolicies, FailedPolicy{
-				ID:    failedID,
-				Class: class,
-				Err:   err,
-			})
-			if hasExplicitID {
-				if existing, exists := ps.Policies[id]; exists {
-					conflictClass := class
-					if existing.PolicyObj.PolicyClass() != class {
-						conflictClass = ""
-					}
-					recordConflict(id, conflictClass)
-				} else if prevClass, alreadyFailed := failedIDs[id]; !alreadyFailed {
-					failedIDs[id] = class
-				} else if prevClass != class {
-					failedIDs[id] = ""
-				}
+			id, hasExplicitID := explicitIDOf(in)
+			if !hasExplicitID {
+				ps.FailedPolicies = append(ps.FailedPolicies, FailedPolicy{
+					ID:    fmt.Sprintf("index_%d", i),
+					Class: class,
+					Err:   err,
+				})
+				continue
+			}
+			if idx, exists := failedIdx[id]; exists {
+				mergeFailedClass(idx, class)
+				ps.FailedPolicies[idx].Err = errors.Join(ps.FailedPolicies[idx].Err, err)
+			} else {
+				failedIdx[id] = len(ps.FailedPolicies)
+				ps.FailedPolicies = append(ps.FailedPolicies, FailedPolicy{
+					ID:    id,
+					Class: class,
+					Err:   err,
+				})
+			}
+			if existing, exists := ps.Policies[id]; exists {
+				recordConflict(id, existing.PolicyObj.PolicyClass())
 			}
 			continue
 		}
 
 		name := p.PolicyName()
 		if conflicted[name] {
+			if idx, ok := failedIdx[name]; ok {
+				mergeFailedClass(idx, class)
+			}
 			continue
 		}
-		if prevClass, failed := failedIDs[name]; failed {
-			conflictClass := class
-			if prevClass != class {
-				conflictClass = ""
-			}
-			recordConflict(name, conflictClass)
+		if _, failed := failedIdx[name]; failed {
+			recordConflict(name, class)
 			continue
 		}
 		if existing, exists := ps.Policies[name]; exists {

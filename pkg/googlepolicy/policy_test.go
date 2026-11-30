@@ -1105,10 +1105,16 @@ func TestMakePolicySet_DuplicatePolicyIDs(t *testing.T) {
 				require.Error(t, err)
 				assert.ErrorIs(t, err, ErrDuplicatePolicyID)
 				assert.NotContains(t, ps.Policies, "mixed-id")
+				require.Len(t, ps.FailedPolicies, 1)
+				assert.Equal(t, "mixed-id", ps.FailedPolicies[0].ID)
+				assert.Equal(t, PolicyClassTransformation, ps.FailedPolicies[0].Class)
+				assert.ErrorIs(t, ps.FailedPolicies[0].Err, ErrDuplicatePolicyID)
+				assert.ErrorContains(t, ps.FailedPolicies[0].Err, "action required")
 			})
 		}
 
-		// Cross-class invalid entries followed by a valid entry clear FailedPolicy.Class regardless of order.
+		// Cross-class invalid entries and a valid entry produce a single FailedPolicies
+		// entry with cleared Class and all underlying errors regardless of order.
 		invalidSource := &policyv1.FileLogSourcePolicy{Id: "cross-mixed"}
 		invalidSource.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.VarintType), 1))
 		invalidTransform := &policyv1.LogFilterPolicy{Id: "cross-mixed"}
@@ -1120,21 +1126,19 @@ func TestMakePolicySet_DuplicatePolicyIDs(t *testing.T) {
 		}{
 			{"invalid transform, invalid source, valid transform", []proto.Message{invalidTransform, invalidSource, validTransform}},
 			{"invalid source, invalid transform, valid transform", []proto.Message{invalidSource, invalidTransform, validTransform}},
+			{"valid transform, invalid transform, invalid source", []proto.Message{validTransform, invalidTransform, invalidSource}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ps, err := MakePolicySetFromProtos("ps-id", "rev-cross-mixed", tc.msgs)
 				require.Error(t, err)
 				assert.ErrorIs(t, err, ErrDuplicatePolicyID)
 				assert.NotContains(t, ps.Policies, "cross-mixed")
-				var dupFP *FailedPolicy
-				for i := range ps.FailedPolicies {
-					if errors.Is(ps.FailedPolicies[i].Err, ErrDuplicatePolicyID) {
-						dupFP = &ps.FailedPolicies[i]
-						break
-					}
-				}
-				require.NotNil(t, dupFP)
-				assert.Equal(t, PolicyClass(""), dupFP.Class)
+				require.Len(t, ps.FailedPolicies, 1)
+				assert.Equal(t, "cross-mixed", ps.FailedPolicies[0].ID)
+				assert.Equal(t, PolicyClass(""), ps.FailedPolicies[0].Class)
+				assert.ErrorIs(t, ps.FailedPolicies[0].Err, ErrDuplicatePolicyID)
+				assert.ErrorIs(t, ps.FailedPolicies[0].Err, ErrPolicyUnknownFields)
+				assert.ErrorContains(t, ps.FailedPolicies[0].Err, "action required")
 			})
 		}
 	})

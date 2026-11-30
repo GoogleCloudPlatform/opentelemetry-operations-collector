@@ -141,8 +141,8 @@ func compileLogRecordFieldExtractor(field policyv1.LogRecordField) (LogTargetExt
 				}
 				return s, true
 			}
-			// Non-string values (e.g., maps) may render to string via ValueToAny;
-			// return val directly to avoid re-boxing it into any.
+			// Other value types (ints, maps, etc.) go through ValueToAny; return val
+			// directly to avoid re-boxing it into any.
 			val := ValueToAny(body)
 			if s, ok := val.(string); ok && s == "" {
 				return nil, false

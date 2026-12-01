@@ -32,6 +32,10 @@ extensions:
         token_type: access_token
     googlecontrolplane: {}
 processors:
+    filter/default_self_metrics:
+        error_mode: ignore
+        metric_conditions:
+            - not IsMatch(metric.name, "\\A(?:otelcol_process_cpu_seconds|otelcol_process_memory_rss|otelcol_process_uptime|otelcol_receiver_accepted_log_records|otelcol_receiver_accepted_metric_points|otelcol_receiver_accepted_spans|otelcol_receiver_failed_log_records|otelcol_receiver_failed_metric_points|otelcol_receiver_failed_spans|otelcol_receiver_refused_log_records|otelcol_receiver_refused_metric_points|otelcol_receiver_refused_spans|otelcol_exporter_send_failed_log_records|otelcol_exporter_send_failed_metric_points|otelcol_exporter_send_failed_spans|otelcol_exporter_sent_log_records|otelcol_exporter_sent_metric_points|otelcol_exporter_sent_spans|gcp\\.policy\\.set\\.active|grpc\\.xds_client\\.connected|grpc\\.xds_client\\.resource_updates_invalid|grpc\\.xds_client\\.resource_updates_valid|grpc\\.xds_client\\.resources|grpc\\.xds_client\\.server_failure)\\z")
     googlepolicy: {}
     queue_batch/default_gcp_destination_batch_logs:
         batch:
@@ -264,6 +268,7 @@ service:
             processors:
                 - resourcedetection/default_self_metrics
                 - transform/default_self_metrics
+                - filter/default_self_metrics
                 - queue_batch/default_gcp_destination_batch_metrics
                 - queue_batch/default_gcp_destination_split_metrics
             receivers:

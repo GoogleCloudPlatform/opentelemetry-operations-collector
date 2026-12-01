@@ -17,6 +17,9 @@ package selfmetrics
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +126,10 @@ func TestSelfMetricsPolicy_Evaluate(t *testing.T) {
 			},
 		},
 	}, conf.Get("processors::transform/custom_self_obs::metric_statements"))
+
+	// Verify filter processor
+	assert.Equal(t, "ignore", conf.Get("processors::filter/custom_self_obs::error_mode"))
+	assert.Equal(t, []any{selfMetricsAllowlistCondition()}, conf.Get("processors::filter/custom_self_obs::metric_conditions"))
 }
 
 func TestSelfMetricsPolicy_Evaluate_ExampleYamlMatch(t *testing.T) {
@@ -217,7 +224,7 @@ func TestSelfMetricsPolicy_Pipelines(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, metricsConf)
 	assert.Equal(t, []any{"otlp/test_policy"}, metricsConf.Get("service::pipelines::metrics/test_policy::receivers"))
-	assert.Equal(t, []any{"resourcedetection/test_policy", "transform/test_policy", "queuebatch/batch_metrics"}, metricsConf.Get("service::pipelines::metrics/test_policy::processors"))
+	assert.Equal(t, []any{"resourcedetection/test_policy", "transform/test_policy", "filter/test_policy", "queuebatch/batch_metrics"}, metricsConf.Get("service::pipelines::metrics/test_policy::processors"))
 	assert.Equal(t, []any{"otlp_grpc/gcp"}, metricsConf.Get("service::pipelines::metrics/test_policy::exporters"))
 
 	// TracesPipelines (should return nil, nil)
@@ -420,7 +427,7 @@ func TestSelfMetricsPolicy_InProcessReader(t *testing.T) {
 	metricsConf, err := policy.MetricsPipelines(nil, []component.ID{exporter}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []any{"selftelemetry/self_metrics"}, metricsConf.Get("service::pipelines::metrics/self::receivers"))
-	assert.Equal(t, []any{"resourcedetection/self", "transform/self"}, metricsConf.Get("service::pipelines::metrics/self::processors"))
+	assert.Equal(t, []any{"resourcedetection/self", "transform/self", "filter/self"}, metricsConf.Get("service::pipelines::metrics/self::processors"))
 
 	logsConf, err := policy.LogsPipelines(nil, []component.ID{exporter}, nil)
 	require.NoError(t, err)
@@ -459,4 +466,96 @@ func TestInProcessReaderEnabled_UnregisteredGate(t *testing.T) {
 	// The inprocesstelemetry factory is not linked into this test binary, so
 	// the gate is not registered and the loopback path must be used.
 	assert.False(t, inProcessReaderEnabled())
+}
+
+func TestSelfMetricsPolicy_Allowlist(t *testing.T) {
+	wantAllowed := []string{
+		"otelcol_process_cpu_seconds",
+		"otelcol_process_memory_rss",
+		"otelcol_process_uptime",
+		"otelcol_receiver_accepted_log_records",
+		"otelcol_receiver_accepted_metric_points",
+		"otelcol_receiver_accepted_spans",
+		"otelcol_receiver_failed_log_records",
+		"otelcol_receiver_failed_metric_points",
+		"otelcol_receiver_failed_spans",
+		"otelcol_receiver_refused_log_records",
+		"otelcol_receiver_refused_metric_points",
+		"otelcol_receiver_refused_spans",
+		"otelcol_exporter_send_failed_log_records",
+		"otelcol_exporter_send_failed_metric_points",
+		"otelcol_exporter_send_failed_spans",
+		"otelcol_exporter_sent_log_records",
+		"otelcol_exporter_sent_metric_points",
+		"otelcol_exporter_sent_spans",
+		"gcp.policy.set.active",
+		"grpc.xds_client.connected",
+		"grpc.xds_client.resource_updates_invalid",
+		"grpc.xds_client.resource_updates_valid",
+		"grpc.xds_client.resources",
+		"grpc.xds_client.server_failure",
+	}
+
+	gotAllowed := AllowedSelfMetricNames()
+	assert.Equal(t, wantAllowed, gotAllowed)
+
+	// Mutating the returned copy must not affect internal state.
+	gotAllowed[0] = "mutated"
+	assert.Equal(t, wantAllowed, AllowedSelfMetricNames())
+
+	policy := &SelfMetricsPolicy{Name: "default_self_metrics", Port: 18888}
+	ctx := policy.ContextSetup(t.Context(), "collector-id", "1234")
+	conf, err := policy.Evaluate(ctx)
+	require.NoError(t, err)
+
+	conds, ok := conf.Get("processors::filter/default_self_metrics::metric_conditions").([]any)
+	require.True(t, ok)
+	require.Len(t, conds, 1)
+
+	cond, ok := conds[0].(string)
+	require.True(t, ok)
+	assert.NotContains(t, cond, "$", "allowlist condition should not contain literal '$' to avoid confmap escaping")
+
+	const prefix = "not IsMatch(metric.name, "
+	const suffix = ")"
+	require.True(t, strings.HasPrefix(cond, prefix) && strings.HasSuffix(cond, suffix), "unexpected condition format: %s", cond)
+	quotedPattern := cond[len(prefix) : len(cond)-len(suffix)]
+	pattern, err := strconv.Unquote(quotedPattern)
+	require.NoError(t, err)
+
+	re, err := regexp.Compile(pattern)
+	require.NoError(t, err)
+
+	for _, name := range wantAllowed {
+		assert.True(t, re.MatchString(name), "expected allowlist regex to match %q", name)
+	}
+
+	rejected := []string{
+		"",
+		"otelcol_processor_incoming_items",
+		"otelcol_processor_outgoing_items",
+		"otelcol_processor_filter_datapoints.filtered",
+		"otelcol_exporter_queue_size",
+		"otelcol_exporter_queue_capacity",
+		"otelcol_exporter_in_flight_requests",
+		"otelcol_exporter_enqueue_failed_log_records",
+		"otelcol_exporter_sent_profile_samples",
+		"otelcol_receiver_accepted_profile_samples",
+		"otelcol_receiver_requests",
+		"otelcol_process_runtime_heap_alloc_bytes",
+		"otelcol_process_runtime_total_alloc_bytes",
+		"otelcol_process_runtime_total_sys_memory_bytes",
+		"rpc.server.call.duration",
+		"http.server.request.duration",
+		// Anchoring and dot-escaping checks
+		"otelcol_process_uptime_total",
+		"prefix_otelcol_process_uptime",
+		"otelcol_process_uptime\n",
+		"gcpXpolicyXsetXactive",
+		"grpcXxds_clientXconnected",
+		"grpc.xds_client.connected_extra",
+	}
+	for _, name := range rejected {
+		assert.False(t, re.MatchString(name), "expected allowlist regex to reject %q", name)
+	}
 }

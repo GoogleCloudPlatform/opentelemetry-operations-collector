@@ -20,9 +20,11 @@ on:
   push:
     branches:
       - master
+      - 'release/*'
   pull_request:
     branches:
       - master
+      - 'release/*'
 
 env:
   # Default minimum version of Go to support.
@@ -42,6 +44,8 @@ jobs:
       - name: Lint and Format Protos
         run: make lint-protos
       - name: Check for Breaking Proto Changes
+        env:
+          PROTO_BREAKING_AGAINST: "https://github.com/${{ github.repository }}.git#branch=${{ github.base_ref || github.ref_name }}"
         run: make breaking-protos
 
   proto-generate-check:

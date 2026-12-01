@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configauth"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/config/configstorage"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/exporter/otlpexporter"
@@ -165,7 +166,7 @@ func (p *GCPDestinationPolicy) Evaluate(_ context.Context) (*confmap.Conf, error
 	queueSplitTracesID := component.NewIDWithName(queueBatchType, fmt.Sprintf("%s_split_traces", p.Name))
 
 	queueBatchLog := newStage1ByteBatchConfig()
-	queueBatchLog.StorageID = &googlepolicy.StorageExtensionID
+	queueBatchLog.StorageID = configoptional.Some(configstorage.ID(googlepolicy.StorageExtensionID))
 	queueBatchLog.NumConsumers = 10
 	queueBatchLog.BlockOnOverflow = true
 

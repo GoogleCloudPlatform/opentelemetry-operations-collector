@@ -27,8 +27,8 @@ binary_name: otelcol-google
 go_version: 1.26.11
 permanent_ocb_directory: true
 
-boringcrypto: true
-collector_cgo: true
+gofips140: v1.26.0
+collector_cgo: false
 build_container: debian
 
 feature_gates:

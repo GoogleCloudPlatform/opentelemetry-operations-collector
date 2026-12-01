@@ -10,7 +10,8 @@ opentelemetry_contrib_version: 0.165.1
 go_version: 1.26.11
 binary_name: otelcol-google
 build_tags: ""
-boringcrypto: true
+boringcrypto: false
+gofips140: v1.26.0
 docker_repo: ""
 components:
     receivers:
@@ -146,6 +147,5 @@ feature_gates:
     - exporter.googlecloud.CustomMonitoredResources
     - service.profilesSupport
 permanent_ocb_directory: true
-collector_cgo: true
 component_module_base: ""
 distrogen_version: ""

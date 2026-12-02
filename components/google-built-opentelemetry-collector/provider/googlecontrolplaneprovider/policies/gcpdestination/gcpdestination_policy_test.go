@@ -127,7 +127,7 @@ func TestGCPDestinationPolicy_Evaluate_QueueBatchConfig(t *testing.T) {
 	assert.Equal(t, "requests", splitMetricMap["sizer"])
 	assert.Equal(t, int64(10), splitMetricMap["queue_size"])
 	assert.Equal(t, 1, splitMetricMap["num_consumers"])
-	assert.Equal(t, false, splitMetricMap["wait_for_result"])
+	assert.Nil(t, splitMetricMap["wait_for_result"])
 
 	splitMetricBatchMap, ok := splitMetricMap["batch"].(map[string]any)
 	require.True(t, ok)
@@ -168,7 +168,7 @@ func TestGCPDestinationPolicy_Evaluate_QueueBatchConfig(t *testing.T) {
 	assert.Equal(t, "requests", splitTraceMap["sizer"])
 	assert.Equal(t, int64(10), splitTraceMap["queue_size"])
 	assert.Equal(t, 1, splitTraceMap["num_consumers"])
-	assert.Equal(t, false, splitTraceMap["wait_for_result"])
+	assert.Nil(t, splitTraceMap["wait_for_result"])
 
 	splitTraceBatchMap, ok := splitTraceMap["batch"].(map[string]any)
 	require.True(t, ok)

@@ -652,7 +652,7 @@ type LogTargetSelector_LogAttributePath struct {
 
 type LogTargetSelector_BodyFieldPath struct {
 	// Traverses nested fields inside a structured (`kvlist_value` / map)
-	// `LogRecord.body` (e.g. `["event_id"]`, `["event_data", "TargetUserName"]`).
+	// `LogRecord.body` (e.g. `["user", "name"]`, `["http", "request", "id"]`).
 	//
 	// For `LogAddition`, if `LogRecord.body` is unset (`ValueTypeEmpty`) or an
 	// empty string (`""`), it is initialized to an empty structured map before
@@ -750,7 +750,7 @@ type LogAttributeSelector_LogAttributePath struct {
 
 type LogAttributeSelector_BodyFieldPath struct {
 	// Traverses nested fields inside a structured (`kvlist_value` / map)
-	// `LogRecord.body` (e.g. `["event_id"]`, `["event_data", "TargetUserName"]`).
+	// `LogRecord.body` (e.g. `["user", "name"]`, `["http", "request", "id"]`).
 	BodyFieldPath *AttributePath `protobuf:"bytes,2,opt,name=body_field_path,json=bodyFieldPath,proto3,oneof"`
 }
 

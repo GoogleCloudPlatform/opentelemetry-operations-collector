@@ -223,7 +223,7 @@ message LogTargetSelector {
     AttributePath log_attribute_path = 2;
 
     // Traverses nested fields inside a structured (`kvlist_value` / map)
-    // `LogRecord.body` (e.g. `["event_id"]`, `["event_data", "TargetUserName"]`).
+    // `LogRecord.body` (e.g. `["user", "name"]`, `["http", "request", "id"]`).
     //
     // For `LogAddition`, if `LogRecord.body` is unset (`ValueTypeEmpty`) or an
     // empty string (`""`), it is initialized to an empty structured map before
@@ -244,7 +244,7 @@ message LogAttributeSelector {
     AttributePath log_attribute_path = 1;
 
     // Traverses nested fields inside a structured (`kvlist_value` / map)
-    // `LogRecord.body` (e.g. `["event_id"]`, `["event_data", "TargetUserName"]`).
+    // `LogRecord.body` (e.g. `["user", "name"]`, `["http", "request", "id"]`).
     AttributePath body_field_path = 2;
   }
 }

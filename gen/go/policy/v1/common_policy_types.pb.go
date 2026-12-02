@@ -1167,7 +1167,7 @@ type LogFieldSelector_ScopeField struct {
 
 type LogFieldSelector_BodyFieldPath struct {
 	// Traverses nested fields inside a structured (`kvlist_value` / map)
-	// `LogRecord.body` (e.g. `["event_id"]`, `["event_data", "TargetUserName"]`).
+	// `LogRecord.body` (e.g. `["user", "name"]`, `["http", "request", "id"]`).
 	// Evaluates to false (non-matching) if `LogRecord.body` is not a structured
 	// map or if the path does not exist.
 	BodyFieldPath *AttributePath `protobuf:"bytes,6,opt,name=body_field_path,json=bodyFieldPath,proto3,oneof"`

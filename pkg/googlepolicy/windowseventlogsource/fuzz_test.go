@@ -165,6 +165,9 @@ func verifyCompiledPolicy(t *testing.T, pol googlepolicy.Policy) {
 		if rCfg["channel"] != rec.channel {
 			t.Fatalf("receiver %q channel mismatch: expected %q, got %v", recKey, rec.channel, rCfg["channel"])
 		}
+		if rCfg["raw"] != DefaultRaw {
+			t.Fatalf("receiver %q raw mismatch: expected %v, got %v", recKey, DefaultRaw, rCfg["raw"])
+		}
 		if rCfg["suppress_rendering_info"] != DefaultSuppressRenderingInfo {
 			t.Fatalf("receiver %q suppress_rendering_info mismatch: expected %v, got %v", recKey, DefaultSuppressRenderingInfo, rCfg["suppress_rendering_info"])
 		}

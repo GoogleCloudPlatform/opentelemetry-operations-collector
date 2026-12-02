@@ -250,9 +250,10 @@ func PathExists(attrs pcommon.Map, steps []PathStep) bool {
 // CompilePathSetter pre-compiles an AttributePath and Value into a closure that
 // inserts or overwrites the target attribute in a pcommon.Map.
 //
-// Intermediate maps are created automatically when missing. When upsert is
-// false and either the leaf key or an intermediate non-map key already exists,
-// the returned closure leaves the map unmodified and returns false.
+// Intermediate maps are created automatically when missing. When an existing
+// intermediate segment is not a map, the closure leaves the map unmodified and
+// returns false regardless of upsert. When upsert is false and the leaf key
+// already exists, the closure leaves the map unmodified and returns false.
 func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *policyv1.Value, upsert bool) (func(pcommon.Map) bool, error) {
 	steps, err := CompilePath(attrPath, kind)
 	if err != nil {
@@ -284,7 +285,7 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 		if attrs == (pcommon.Map{}) {
 			return false
 		}
-		parent, ok := resolveParentMap(attrs, prefix, upsert)
+		parent, ok := resolveParentMap(attrs, prefix)
 		if !ok {
 			return false
 		}
@@ -300,9 +301,11 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 
 // CompilePathValueSetter pre-compiles an AttributePath into a closure that
 // inserts or overwrites the target attribute with a given pcommon.Value.
-// Intermediate maps are created automatically when missing. When upsert is
-// false and the target already exists (as a leaf or intermediate non-map),
-// the returned closure leaves the map unmodified and returns false.
+// Intermediate maps are created automatically when missing. When an existing
+// intermediate segment is not a map, the closure leaves the map unmodified and
+// returns false regardless of upsert. When upsert is false and the target
+// already exists (as a leaf or intermediate non-map), the returned closure
+// leaves the map unmodified and returns false.
 func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upsert bool) (func(pcommon.Map, pcommon.Value) bool, error) {
 	steps, err := CompilePath(attrPath, kind)
 	if err != nil {
@@ -334,7 +337,7 @@ func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upser
 		if !upsert && PathExists(attrs, steps) {
 			return false
 		}
-		parent, ok := resolveParentMap(attrs, prefix, upsert)
+		parent, ok := resolveParentMap(attrs, prefix)
 		if !ok {
 			return false
 		}
@@ -350,11 +353,12 @@ func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upser
 }
 
 // resolveParentMap walks prefix segments in attrs, creating missing
-// intermediate maps on the fly. Because an existing key (intermediate or leaf)
-// can only be reached if every ancestor map in prefix already existed, single-
-// pass map creation never leaves behind partial intermediate maps when !upsert
-// returns false.
-func resolveParentMap(attrs pcommon.Map, prefix []PathStep, upsert bool) (pcommon.Map, bool) {
+// intermediate maps on the fly. If any existing intermediate segment is not a
+// map, it returns (pcommon.Map{}, false) without modifying attrs. Because an
+// existing key (intermediate or leaf) can only be reached if every ancestor map
+// in prefix already existed, single-pass map creation never leaves behind
+// partial intermediate maps when returning false.
+func resolveParentMap(attrs pcommon.Map, prefix []PathStep) (pcommon.Map, bool) {
 	curr := attrs
 	for _, step := range prefix {
 		child, exists := curr.Get(step.Key)
@@ -362,14 +366,10 @@ func resolveParentMap(attrs pcommon.Map, prefix []PathStep, upsert bool) (pcommo
 			curr = curr.PutEmptyMap(step.Key)
 			continue
 		}
-		if child.Type() == pcommon.ValueTypeMap {
-			curr = child.Map()
-			continue
-		}
-		if !upsert {
+		if child.Type() != pcommon.ValueTypeMap {
 			return pcommon.Map{}, false
 		}
-		curr = curr.PutEmptyMap(step.Key)
+		curr = child.Map()
 	}
 	return curr, true
 }
@@ -476,9 +476,11 @@ func findExistingParentMap(attrs pcommon.Map, prefix []PathStep) (pcommon.Map, b
 	return curr, true
 }
 
-// ValueToAny converts a pcommon.Value into the plain Go value that the
-// predicates operate on. Returning plain values rather than pcommon.Value keeps
-// the hot path free of pdata allocations.
+// ValueToAny converts a pcommon.Value into the representation that predicates
+// operate on. Scalars and slices become plain Go values to avoid pdata
+// allocations; maps are returned as pcommon.Map (never serialized to a string)
+// so existence evaluates to true while scalar, string, and slice predicates
+// evaluate to false without extra allocations.
 func ValueToAny(v pcommon.Value) any {
 	switch v.Type() {
 	case pcommon.ValueTypeEmpty:
@@ -500,8 +502,10 @@ func ValueToAny(v pcommon.Value) any {
 			res[i] = ValueToAny(s.At(i))
 		}
 		return res
+	case pcommon.ValueTypeMap:
+		return v.Map()
 	default:
-		return v.AsString()
+		return nil
 	}
 }
 
@@ -513,16 +517,11 @@ func valueEquals(val any, expected *policyv1.Value) bool {
 		s, ok := asString(val)
 		return ok && s == exp.StringValue
 	case *policyv1.Value_IntValue:
-		if n, ok := toInt64(val); ok {
-			return n == exp.IntValue
-		}
-		if f, ok := toFloat64(val); ok {
-			return f == float64(exp.IntValue)
-		}
-		return false
+		cmp, ok := compareWithInt64(val, exp.IntValue)
+		return ok && cmp == 0
 	case *policyv1.Value_DoubleValue:
-		f, ok := toFloat64(val)
-		return ok && f == exp.DoubleValue
+		cmp, ok := compareWithFloat64(val, exp.DoubleValue)
+		return ok && cmp == 0
 	case *policyv1.Value_BoolValue:
 		b, ok := val.(bool)
 		return ok && b == exp.BoolValue
@@ -612,29 +611,17 @@ func valueContains(val any, expected *policyv1.Value) bool {
 // NumericValue, returning -1, 0, or 1. The second result is false when the
 // extracted value is not numeric or the expected value is unset.
 func compareNumeric(val any, expected *policyv1.NumericValue) (int, bool) {
-	intVal, isInt := toInt64(val)
-	floatVal, isFloat := toFloat64(val)
-	if !isInt && !isFloat {
-		return 0, false
-	}
-
 	switch exp := expected.GetKind().(type) {
 	case *policyv1.NumericValue_IntValue:
-		if isInt {
-			return compare(intVal, exp.IntValue), true
-		}
-		return compare(floatVal, float64(exp.IntValue)), true
+		return compareWithInt64(val, exp.IntValue)
 	case *policyv1.NumericValue_DoubleValue:
-		if math.IsNaN(exp.DoubleValue) {
-			return 0, false
-		}
-		return compare(floatVal, exp.DoubleValue), true
+		return compareWithFloat64(val, exp.DoubleValue)
 	default:
 		return 0, false
 	}
 }
 
-func compare[T int64 | float64](a, b T) int {
+func compare[T int64 | uint64 | float64](a, b T) int {
 	switch {
 	case a < b:
 		return -1
@@ -661,64 +648,137 @@ func asString(val any) (string, bool) {
 	}
 }
 
-// asBytes exposes the byte-like extracted values, including the raw bytes
-// behind a TraceID or SpanID.
+// asBytes exposes byte-slice extracted values. Identifier fields (TraceID and
+// SpanID) match canonical lowercase hex strings only, never raw bytes_value.
 func asBytes(val any) ([]byte, bool) {
+	b, ok := val.([]byte)
+	return b, ok
+}
+
+// compareWithInt64 compares a numeric val against an int64 expected value by
+// exact mathematical value without lossy int64->float64 casts.
+func compareWithInt64(val any, expected int64) (int, bool) {
 	switch v := val.(type) {
-	case []byte:
-		return v, true
-	case pcommon.TraceID:
-		return v[:], true
-	case pcommon.SpanID:
-		return v[:], true
+	case int64:
+		return compare(v, expected), true
+	case int:
+		return compare(int64(v), expected), true
+	case int32:
+		return compare(int64(v), expected), true
+	case uint32:
+		return compare(int64(v), expected), true
+	case uint64:
+		if v <= math.MaxInt64 {
+			return compare(int64(v), expected), true
+		}
+		return 1, true
+	case float64:
+		cmp, ok := compareInt64Float64(expected, v)
+		return -cmp, ok
+	case float32:
+		cmp, ok := compareInt64Float64(expected, float64(v))
+		return -cmp, ok
 	default:
-		return nil, false
+		return 0, false
 	}
 }
 
-func toFloat64(val any) (float64, bool) {
+// compareWithFloat64 compares a numeric val against a float64 expected value by
+// exact mathematical value without lossy int64->float64 casts.
+func compareWithFloat64(val any, expected float64) (int, bool) {
+	if math.IsNaN(expected) {
+		return 0, false
+	}
 	switch v := val.(type) {
 	case float64:
 		if math.IsNaN(v) {
 			return 0, false
 		}
-		return v, true
+		return compare(v, expected), true
 	case float32:
 		f := float64(v)
 		if math.IsNaN(f) {
 			return 0, false
 		}
-		return f, true
+		return compare(f, expected), true
 	case int64:
-		return float64(v), true
+		return compareInt64Float64(v, expected)
 	case int:
-		return float64(v), true
+		return compareInt64Float64(int64(v), expected)
 	case int32:
-		return float64(v), true
-	case uint64:
-		return float64(v), true
+		return compareInt64Float64(int64(v), expected)
 	case uint32:
-		return float64(v), true
+		return compareInt64Float64(int64(v), expected)
+	case uint64:
+		if v <= math.MaxInt64 {
+			return compareInt64Float64(int64(v), expected)
+		}
+		return compareUint64Float64(v, expected)
 	default:
 		return 0, false
 	}
 }
 
-func toInt64(val any) (int64, bool) {
-	switch v := val.(type) {
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case uint64:
-		return int64(v), true
-	case uint32:
-		return int64(v), true
-	default:
+// compareInt64Float64 compares an int64 and float64 by exact mathematical value.
+// Returns (0, false) when f is NaN.
+func compareInt64Float64(i int64, f float64) (int, bool) {
+	if math.IsNaN(f) {
 		return 0, false
 	}
+	// -2^63 is exactly representable as float64 (-0x1p63), as is 2^63 (0x1p63).
+	// Every int64 lies in [-2^63, 2^63 - 1], and every float64 in [-2^63, 2^63)
+	// has a truncated integer part in [-2^63, 2^63 - 1024] that converts to
+	// int64 without overflow or loss of precision.
+	if f < -0x1p63 {
+		return 1, true
+	}
+	if f >= 0x1p63 {
+		return -1, true
+	}
+	trunc := math.Trunc(f)
+	fi := int64(trunc)
+	if i < fi {
+		return -1, true
+	}
+	if i > fi {
+		return 1, true
+	}
+	if f > trunc {
+		return -1, true
+	}
+	if f < trunc {
+		return 1, true
+	}
+	return 0, true
+}
+
+// compareUint64Float64 compares a uint64 and float64 by exact mathematical value.
+// Returns (0, false) when f is NaN.
+func compareUint64Float64(u uint64, f float64) (int, bool) {
+	if math.IsNaN(f) {
+		return 0, false
+	}
+	if f < 0 {
+		return 1, true
+	}
+	// 2^64 (0x1p64) is exactly representable as float64; every float64 in
+	// [0, 2^64) has a truncated integer part in [0, 2^64 - 2048] that converts
+	// to uint64 without overflow or loss of precision.
+	if f >= 0x1p64 {
+		return -1, true
+	}
+	trunc := math.Trunc(f)
+	fu := uint64(trunc)
+	if u < fu {
+		return -1, true
+	}
+	if u > fu {
+		return 1, true
+	}
+	if f > trunc {
+		return -1, true
+	}
+	return 0, true
 }
 
 // CompileStringRedactor compiles an optional RE2 regex pattern and replacement

@@ -256,5 +256,75 @@ func TestCompileLogMatcherAndExtractor(t *testing.T) {
 		val, ok = bodyExt(googlepolicy.LogContext{Record: lrInt})
 		assert.True(t, ok)
 		assert.Equal(t, int64(123), val)
+
+		lrMap := plog.NewLogRecord()
+		lrMap.Body().SetEmptyMap().PutStr("env", "prod")
+		val, ok = bodyExt(googlepolicy.LogContext{Record: lrMap})
+		assert.True(t, ok)
+		assert.Equal(t, ValueToAny(lrMap.Body()), val)
+
+		// Empty trace_id and span_id on a non-zero LogRecord return ("", false),
+		// so existence is false while string predicates match "".
+		for _, field := range []policyv1.LogRecordField{
+			policyv1.LogRecordField_LOG_RECORD_FIELD_TRACE_ID,
+			policyv1.LogRecordField_LOG_RECORD_FIELD_SPAN_ID,
+		} {
+			target := &policyv1.LogFieldSelector{
+				Target: &policyv1.LogFieldSelector_RecordField{RecordField: field},
+			}
+			ext, err := CompileLogExtractor(target)
+			require.NoError(t, err)
+
+			val, ok := ext(emptyLoadedCtx)
+			assert.False(t, ok)
+			assert.Equal(t, "", val)
+
+			zeroVal, zeroOK := ext(googlepolicy.LogContext{})
+			assert.False(t, zeroOK)
+			assert.Nil(t, zeroVal)
+
+			eqEmpty, err := CompileLogMatcher(&policyv1.LogMatcher{
+				Target:    target,
+				Predicate: predEquals(strValue("")),
+			})
+			require.NoError(t, err)
+			assert.True(t, eqEmpty.Eval(emptyLoadedCtx))
+			assert.False(t, eqEmpty.Eval(googlepolicy.LogContext{}))
+		}
 	})
+}
+
+func BenchmarkLogBodyExtractor(b *testing.B) {
+	bodyExt, err := CompileLogExtractor(&policyv1.LogFieldSelector{
+		Target: &policyv1.LogFieldSelector_RecordField{
+			RecordField: policyv1.LogRecordField_LOG_RECORD_FIELD_BODY,
+		},
+	})
+	require.NoError(b, err)
+
+	makeCtx := func(set func(pcommon.Value)) googlepolicy.LogContext {
+		lr := plog.NewLogRecord()
+		set(lr.Body())
+		return googlepolicy.LogContext{Record: lr}
+	}
+
+	cases := []struct {
+		name string
+		ctx  googlepolicy.LogContext
+	}{
+		{name: "string", ctx: makeCtx(func(v pcommon.Value) { v.SetStr("hello world") })},
+		{name: "empty_string", ctx: makeCtx(func(v pcommon.Value) { v.SetStr("") })},
+		{name: "empty", ctx: makeCtx(func(pcommon.Value) {})},
+		{name: "map", ctx: makeCtx(func(v pcommon.Value) { v.SetEmptyMap().PutStr("env", "prod") })},
+		{name: "int", ctx: makeCtx(func(v pcommon.Value) { v.SetInt(1000) })},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _ = bodyExt(tc.ctx)
+			}
+		})
+	}
 }

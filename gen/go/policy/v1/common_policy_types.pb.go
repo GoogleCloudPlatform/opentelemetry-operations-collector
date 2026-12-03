@@ -266,6 +266,13 @@ func (LogRecordField) EnumDescriptor() ([]byte, []int) {
 // Identifies standard creation-time fields of an OpenTelemetry Span.
 // When evaluated with `existence`, first-class fields evaluate to true when set
 // to a non-default (non-empty / non-zero) value.
+//
+// `SPAN_RECORD_FIELD_NAME` is the only writable `SpanRecordField` target in
+// `TraceTargetSelector`. `SPAN_RECORD_FIELD_TRACE_ID`,
+// `SPAN_RECORD_FIELD_SPAN_ID`, `SPAN_RECORD_FIELD_PARENT_SPAN_ID`, and
+// `SPAN_RECORD_FIELD_KIND` are valid only for read-only matching in
+// `TraceFieldSelector` and are not valid mutation targets in
+// `TraceTargetSelector`.
 type SpanRecordField int32
 
 const (

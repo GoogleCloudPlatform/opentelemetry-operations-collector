@@ -142,9 +142,18 @@ const (
 	// construction so an unresponsive metadata server cannot stall startup.
 	defaultMetadataTimeout = 1500 * time.Millisecond
 
-	// Reconnect backoff defaults. The stream is re-established after any error,
-	// with the delay growing from defaultBackoffInitial up to defaultBackoffMax.
-	defaultBackoffInitial = 1 * time.Second
+	// Reconnect backoff defaults. After a stream attempt fails without
+	// receiving any response, the stream is re-established after a fixed ~120s
+	// delay (with jitter). This is a short-term workaround: fast early retries
+	// produced bursts of reconnects while the control plane had no config for
+	// the fleet yet (NotFound), which tripped front-end anti-abuse protection
+	// and locked collectors out for extended periods. Streams that received at
+	// least one response still reconnect immediately when they drop.
+	//
+	// TODO: Revisit once there is authoritative guidance on retry behavior
+	// from the control plane; restore exponential backoff for transient
+	// errors if appropriate.
+	defaultBackoffInitial = 120 * time.Second
 	defaultBackoffMax     = 120 * time.Second
 	backoffMultiplier     = 1.6
 	// backoffJitterFraction is the fraction of the delay randomized in either

@@ -127,15 +127,25 @@ func compileLogRecordFieldExtractor(field policyv1.LogRecordField) (LogTargetExt
 	switch field {
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_BODY:
 		return func(ctx googlepolicy.LogContext) (any, bool) {
-			if ctx.Record == (plog.LogRecord{}) || ctx.Record.Body().Type() == pcommon.ValueTypeEmpty {
+			if ctx.Record == (plog.LogRecord{}) {
 				return nil, false
 			}
-			val := ValueToAny(ctx.Record.Body())
-			if s, ok := val.(string); ok {
+			body := ctx.Record.Body()
+			switch body.Type() {
+			case pcommon.ValueTypeEmpty:
+				return nil, false
+			case pcommon.ValueTypeStr:
+				s := body.Str()
 				if s == "" {
 					return nil, false
 				}
 				return s, true
+			}
+			// Other value types (ints, maps, etc.) go through ValueToAny; return val
+			// directly to avoid re-boxing it into any.
+			val := ValueToAny(body)
+			if s, ok := val.(string); ok && s == "" {
+				return nil, false
 			}
 			return val, true
 		}, nil
@@ -174,7 +184,7 @@ func compileLogRecordFieldExtractor(field policyv1.LogRecordField) (LogTargetExt
 			}
 			tid := ctx.Record.TraceID()
 			if tid.IsEmpty() {
-				return nil, false
+				return "", false
 			}
 			return tid, true
 		}, nil
@@ -186,7 +196,7 @@ func compileLogRecordFieldExtractor(field policyv1.LogRecordField) (LogTargetExt
 			}
 			sid := ctx.Record.SpanID()
 			if sid.IsEmpty() {
-				return nil, false
+				return "", false
 			}
 			return sid, true
 		}, nil

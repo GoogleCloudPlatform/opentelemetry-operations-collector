@@ -40,6 +40,9 @@ const (
 	PolicyType   = "windows_event_log_source"
 	ReceiverType = "windowseventlog"
 
+	// DefaultRaw emits native Microsoft EventSchema XML strings in LogRecord.body
+	// instead of the upstream receiver's structured map representation.
+	DefaultRaw = true
 	// DefaultSuppressRenderingInfo disables Win32 EvtFormatMessage rendering calls to avoid
 	// single-threaded IPC bottlenecks on high-volume channels (e.g. Domain Controllers, WEC).
 	DefaultSuppressRenderingInfo = true
@@ -121,6 +124,14 @@ func (p *Policy) PolicyType() string {
 // PolicyClass returns PolicyClassSource.
 func (p *Policy) PolicyClass() googlepolicy.PolicyClass {
 	return googlepolicy.PolicyClassSource
+}
+
+// Proto returns the underlying protobuf message for this policy.
+func (p *Policy) Proto() proto.Message {
+	if p == nil || p.proto == nil {
+		return nil
+	}
+	return p.proto
 }
 
 // canonicalChannel returns the trimmed, case-folded form of a Windows Event Log channel name.
@@ -366,6 +377,7 @@ func (p *Policy) receiverConfigs() map[string]any {
 		recKey := fmt.Sprintf("%s/%s", ReceiverType, r.id.Name())
 		receivers[recKey] = map[string]any{
 			"channel":                 r.channel,
+			"raw":                     DefaultRaw,
 			"suppress_rendering_info": DefaultSuppressRenderingInfo,
 			// TODO: Enable event_driven_scraping: true once upstream
 			// open-telemetry/opentelemetry-collector-contrib#51962 is resolved and pinned.

@@ -852,6 +852,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource(t *testing.T) {
 		// Verify synthesized receiver configs and compiler defaults
 		assert.True(t, conf.IsSet("receivers::"+secRecID))
 		assert.Equal(t, "Security", conf.Get("receivers::"+secRecID+"::channel"))
+		assert.Equal(t, true, conf.Get("receivers::"+secRecID+"::raw"))
 		assert.Equal(t, true, conf.Get("receivers::"+secRecID+"::suppress_rendering_info"))
 		assert.False(t, conf.IsSet("receivers::"+secRecID+"::event_driven_scraping"))
 		assert.Equal(t, 500, conf.Get("receivers::"+secRecID+"::max_reads"))
@@ -861,6 +862,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource(t *testing.T) {
 
 		assert.True(t, conf.IsSet("receivers::"+sysmonRecID))
 		assert.Equal(t, "Microsoft-Windows-Sysmon/Operational", conf.Get("receivers::"+sysmonRecID+"::channel"))
+		assert.Equal(t, true, conf.Get("receivers::"+sysmonRecID+"::raw"))
 		assert.Equal(t, true, conf.Get("receivers::"+sysmonRecID+"::suppress_rendering_info"))
 		assert.False(t, conf.IsSet("receivers::"+sysmonRecID+"::event_driven_scraping"))
 		assert.Equal(t, 500, conf.Get("receivers::"+sysmonRecID+"::max_reads"))

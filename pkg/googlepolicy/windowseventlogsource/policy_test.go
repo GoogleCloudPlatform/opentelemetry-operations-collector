@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestPolicy_Validation(t *testing.T) {
@@ -390,6 +391,7 @@ func TestPolicy_ReceiverConfigs(t *testing.T) {
 	secCfg, ok := receivers[secKey].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "Security", secCfg["channel"])
+	assert.Equal(t, true, secCfg["raw"])
 	assert.Equal(t, true, secCfg["suppress_rendering_info"])
 	assert.Equal(t, 500, secCfg["max_reads"])
 	assert.Equal(t, true, secCfg["ignore_channel_errors"])
@@ -401,6 +403,7 @@ func TestPolicy_ReceiverConfigs(t *testing.T) {
 	sysmonCfg, ok := receivers[sysmonKey].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "Microsoft-Windows-Sysmon/Operational", sysmonCfg["channel"])
+	assert.Equal(t, true, sysmonCfg["raw"])
 	assert.Equal(t, true, sysmonCfg["suppress_rendering_info"])
 	assert.Equal(t, 500, sysmonCfg["max_reads"])
 	assert.Equal(t, true, sysmonCfg["ignore_channel_errors"])
@@ -434,6 +437,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 		secCfg, ok := receivers[fmt.Sprintf("%s/%s", ReceiverType, SanitizeChannelName("Security"))].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, "Security", secCfg["channel"])
+		assert.Equal(t, true, secCfg["raw"])
 		assert.Equal(t, true, secCfg["suppress_rendering_info"])
 		assert.Equal(t, 500, secCfg["max_reads"])
 		assert.Equal(t, true, secCfg["ignore_channel_errors"])
@@ -445,6 +449,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 		sysmonCfg, ok := receivers[fmt.Sprintf("%s/%s", ReceiverType, SanitizeChannelName("Microsoft-Windows-Sysmon/Operational"))].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, "Microsoft-Windows-Sysmon/Operational", sysmonCfg["channel"])
+		assert.Equal(t, true, sysmonCfg["raw"])
 		assert.Equal(t, true, sysmonCfg["suppress_rendering_info"])
 		assert.Equal(t, 500, sysmonCfg["max_reads"])
 		assert.Equal(t, true, sysmonCfg["ignore_channel_errors"])
@@ -482,6 +487,25 @@ func TestDriver_LoadPolicy(t *testing.T) {
 		wp, ok := pol.(*Policy)
 		require.True(t, ok)
 		assert.Equal(t, []string{"Security", "System"}, wp.Channels())
+		assert.True(t, proto.Equal(&policyv1.WindowsEventLogSourcePolicy{
+			Id:       "host-windows-logs",
+			Channels: []string{"Security", "System"},
+		}, wp.Proto()))
+		assert.Nil(t, (*Policy)(nil).Proto())
+	})
+
+	t.Run("duplicate policy IDs deduplicate when identical and fail when conflicting", func(t *testing.T) {
+		t.Parallel()
+		rawA := map[string]any{"type": PolicyType, "id": "win-dup", "channels": []any{"Security"}}
+		rawB := map[string]any{"type": PolicyType, "id": "win-dup", "channels": []any{"System"}}
+
+		psSame, err := googlepolicy.MakePolicySet("rev-same", []map[string]any{rawA, rawA})
+		require.NoError(t, err)
+		assert.Len(t, psSame.Policies, 1)
+
+		psConflict, err := googlepolicy.MakePolicySet("rev-conflict", []map[string]any{rawA, rawB})
+		require.ErrorIs(t, err, googlepolicy.ErrDuplicatePolicyID)
+		assert.Empty(t, psConflict.Policies)
 	})
 
 	t.Run("load from missing id", func(t *testing.T) {

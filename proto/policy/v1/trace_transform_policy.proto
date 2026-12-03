@@ -1,0 +1,237 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package google.telemetry.policy.v1;
+
+import "policy/v1/common_policy_types.proto";
+
+option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1;policyv1";
+
+// Defines conditional in-memory modifications to matching spans across up to
+// four transformation stages (`renamings`, `additions`, `removals`, and
+// `redactions`).
+//
+// Policies are declarative, atomic, and transport-agnostic.
+//
+// Evaluation & Ordering Semantics:
+// - Span-Level Granularity & Read-Only Parents: Spans are evaluated
+//   independently without trace reassembly. `matchers` (`TraceFieldSelector`)
+//   may inspect both shared parent fields (`resource_attribute_path`,
+//   `scope_attribute_path`, `scope_field`) and per-span fields/attributes
+//   (`record_field`, `span_attribute_path`). Mutations (`renamings`,
+//   `additions`, `removals`, and `redactions`) are scoped strictly to the
+//   matched span's writable fields (`SPAN_RECORD_FIELD_NAME`) and `attributes`
+//   map (`TraceAttributeSelector` and `TraceTargetSelector`). Shared parent
+//   containers (`Resource`, `InstrumentationScope`) are never mutated.
+// - Double-Applied Filtering (Pass 1 & Pass 2) & Sampling Order:
+//   `TraceFilterPolicy` rules run in Pass 1 (Pre-Transform) before
+//   `TraceTransformPolicy` stages (`renamings` -> `additions` -> `removals` ->
+//   `redactions`), and re-run in Pass 2 (Post-Transform) if any transform
+//   policy modified the span. `TraceSamplingPolicy` rules run after Pass 2
+//   `TraceFilterPolicy` against surviving spans.
+// - Pre-Transform Matcher Evaluation: All conditions in `matchers` are ANDed
+//   together (an empty `matchers` list matches all surviving spans). After
+//   Pass 1 `TraceFilterPolicy` evaluation, `matchers` is evaluated once per
+//   active `TraceTransformPolicy` against the pre-transform span before any
+//   transform stage executes. Every matching policy contributes all of its
+//   configured stage lists to the transform pass; mutations performed in
+//   earlier stages do not re-trigger or invalidate any transform policy's
+//   `matchers`.
+// - Global Stage Execution & Tie-Breaking: Across all matching
+//   `TraceTransformPolicy` instances, operations execute in global stage order:
+//   `renamings` -> `additions` -> `removals` -> `redactions`. Within each
+//   stage, matching policies execute in ascending lexicographical order of
+//   `id`, and operations within a single policy's stage list execute in list
+//   order.
+// - Compile-Time Validation: At least one operation must be configured across
+//   `renamings`, `additions`, `removals`, and `redactions`, and every matcher
+//   and operation must pass validation (otherwise the entire policy is rejected
+//   atomically at load time).
+// - Fail-Open Runtime Execution: If an individual operation cannot be applied
+//   to a span at runtime (e.g., `renamings` when `source` does not exist, or
+//   `additions` or `renamings` with `upsert_enabled: false` when `target`
+//   already exists), that operation is a no-op and remaining operations still
+//   execute.
+message TraceTransformPolicy {
+  // Unique identifier for the policy within its configuration scope
+  // (e.g. a UUID or namespaced URI like "io.opentelemetry.operator/{namespace}/policies/redact-db-statement").
+  string id = 1;
+
+  // Conditions evaluated against the pre-transform span that must all match for
+  // this policy's operations to apply.
+  // If empty, this policy applies to all surviving spans.
+  repeated TraceMatcher matchers = 2;
+
+  // Stage 1: Span attribute rename operations, applied in list order before
+  // `additions`, `removals`, and `redactions`.
+  repeated TraceRenaming renamings = 3;
+
+  // Stage 2: Span field or attribute addition operations, applied in list order
+  // after all matching policies' `renamings` and before `removals` and
+  // `redactions`.
+  repeated TraceAddition additions = 4;
+
+  // Stage 3: Span attribute removal operations, applied in list order after all
+  // matching policies' `additions` and before `redactions`.
+  repeated TraceRemoval removals = 5;
+
+  // Stage 4: Redaction operations, applied in list order after all matching
+  // policies' `renamings`, `additions`, and `removals`.
+  repeated TraceRedaction redactions = 6;
+}
+
+// Inserts or overwrites one field or attribute on a span.
+//
+// When `target` is `record_field`, the only valid target is:
+// - `SPAN_RECORD_FIELD_NAME`: requires `string_value`; treats `""` as absent
+//   when `upsert_enabled: false`.
+// `SPAN_RECORD_FIELD_TRACE_ID`, `SPAN_RECORD_FIELD_SPAN_ID`,
+// `SPAN_RECORD_FIELD_PARENT_SPAN_ID`, and `SPAN_RECORD_FIELD_KIND` are not
+// valid mutation targets.
+message TraceAddition {
+  // Target field or attribute to set.
+  TraceTargetSelector target = 1;
+
+  // Source of the value to assign to `target`. Exactly one must be set.
+  oneof source {
+    // Literal scalar value to assign to `target`.
+    Value value = 2;
+  }
+
+  // If true, overwrites `target` if it already exists. If false (default),
+  // preserves the existing value when `target` is already present.
+  //
+  // Missing intermediate map segments in a multi-element `AttributePath`
+  // (`span_attribute_path`) are created automatically. When an intermediate
+  // path segment already exists as a non-map value (scalar or array), the
+  // operation fails open (no-op, preserving the existing value) regardless of
+  // `upsert_enabled`.
+  optional bool upsert_enabled = 3;
+}
+
+// Deletes an attribute from a span.
+message TraceRemoval {
+  // Target span attribute to remove.
+  TraceAttributeSelector target = 1;
+}
+
+// Moves an existing span attribute to a new destination within the same span's
+// `attributes` map.
+//
+// `source` cannot be an ancestor (strict prefix) of `target` and `target`
+// cannot be an ancestor (strict prefix) of `source` (rejected at policy load
+// time). If `source` and `target` refer to the exact same path, the rename is a
+// no-op at runtime.
+message TraceRenaming {
+  // Existing source span attribute to rename.
+  TraceAttributeSelector source = 1;
+
+  // Destination span attribute.
+  TraceAttributeSelector target = 2;
+
+  // If true, overwrites `target` if it already exists. If false (default), the
+  // rename is skipped if `target` already exists.
+  //
+  // Missing intermediate map segments in a multi-element `AttributePath`
+  // (`span_attribute_path`) are created automatically. When an intermediate
+  // path segment already exists as a non-map value (scalar or array), the
+  // operation fails open (no-op, preserving the existing value) regardless of
+  // `upsert_enabled`.
+  optional bool upsert_enabled = 3;
+}
+
+// Masks sensitive values or substrings on a target span field or attribute.
+//
+// When `pattern` is unset (whole-field redaction), any present non-`ValueTypeEmpty`
+// value on `span_attribute_path` (of any `AnyValue` type, including `""`) and
+// any non-empty `SPAN_RECORD_FIELD_NAME` is replaced with the replacement
+// string. Absent targets, `ValueTypeEmpty` attribute values, and empty span
+// names (`""`) are no-ops. When `regex` is set, redaction applies to string
+// values only (non-string values yield no change).
+//
+// When `target` is `record_field`, the only valid target is
+// `SPAN_RECORD_FIELD_NAME`. `SPAN_RECORD_FIELD_TRACE_ID`,
+// `SPAN_RECORD_FIELD_SPAN_ID`, `SPAN_RECORD_FIELD_PARENT_SPAN_ID`, and
+// `SPAN_RECORD_FIELD_KIND` are not valid mutation targets.
+message TraceRedaction {
+  // Target span field or attribute to redact.
+  TraceTargetSelector target = 1;
+
+  // Optional pattern selecting which substrings of a string target to mask.
+  // If unset, the entire target value is replaced (whole-field redaction).
+  oneof pattern {
+    // RE2 regular expression matching substrings within a string target to
+    // redact. Must be non-empty when set; leave `pattern` unset for
+    // whole-field redaction. Applies to string values only (non-string targets
+    // yield no change).
+    string regex = 2;
+  }
+
+  // Optional masking strategy applied to matched substrings (or to the entire
+  // target value when `pattern` is unset). If unset, matched text or the target
+  // value is replaced with `"[REDACTED]"`.
+  oneof mask {
+    // Literal replacement string (e.g. "[REDACTED]", or `""` to strip matched
+    // text). Defaults to `"[REDACTED]"` when `mask` is unset. Supports RE2
+    // capture group references ($1, ${name}) when `regex` is set.
+    string replacement = 3;
+  }
+}
+
+// Designates a writable span field or span attribute for addition and redaction
+// operations.
+//
+// Shared parent fields (`resource_attribute_path`, `scope_attribute_path`, and
+// `scope_field`) are valid only for read-only matching in `TraceFieldSelector`
+// and are not valid mutation targets in `TraceTargetSelector`.
+message TraceTargetSelector {
+  // The writable span field or attribute to target.
+  // Exactly one must be set.
+  oneof target {
+    // Standard first-class OpenTelemetry Span field.
+    //
+    // `SPAN_RECORD_FIELD_NAME` is the only writable `SpanRecordField` target:
+    //   - For `TraceAddition`, requires `string_value` and treats `""` as
+    //     absent when `upsert_enabled: false`.
+    //   - For `TraceRedaction`, applies when `name` is non-empty.
+    //
+    // `SPAN_RECORD_FIELD_TRACE_ID`, `SPAN_RECORD_FIELD_SPAN_ID`,
+    // `SPAN_RECORD_FIELD_PARENT_SPAN_ID`, and `SPAN_RECORD_FIELD_KIND` are
+    // valid only for read-only matching in `TraceFieldSelector` and are not
+    // valid mutation targets in `TraceTargetSelector`.
+    SpanRecordField record_field = 1;
+
+    // Span attribute by key or nested path (e.g. `["http.url"]` or
+    // `["db", "statement"]`).
+    AttributePath span_attribute_path = 2;
+  }
+}
+
+// Designates a removable or renameable span attribute for removal and renaming
+// operations. First-class Span fields cannot be removed or renamed.
+//
+// Shared parent fields (`resource_attribute_path`, `scope_attribute_path`, and
+// `scope_field`) are valid only for read-only matching in `TraceFieldSelector`
+// and are not valid removal or rename targets in `TraceAttributeSelector`.
+message TraceAttributeSelector {
+  // The span attribute path to target.
+  // Exactly one must be set.
+  oneof target {
+    // Span attribute by key or nested path (e.g. `["http.url"]` or
+    // `["db", "statement"]`).
+    AttributePath span_attribute_path = 1;
+  }
+}

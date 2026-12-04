@@ -180,7 +180,7 @@ var (
 	ErrXDSMissingFleetID      = errors.New("a fleet ID is required for the xDS policy manager: set the FLEET_ID environment variable or the 'gcp.fleet_id' URI query parameter")
 	ErrXDSInvalidFleetID      = errors.New("invalid fleet ID: expected a short fleet ID or a full resource name 'projects/{project}/locations/{location}/fleets/{fleet_id}'")
 	ErrXDSMissingProject      = errors.New("a project is required for the xDS policy manager: set the 'project_number' or 'project' URI query parameter, GOOGLE_CLOUD_PROJECT_NUMBER / GOOGLE_CLOUD_PROJECT environment variable, or run on GCE")
-	ErrXDSMissingRegion       = errors.New("a region is required for the xDS policy manager: set the 'region' URI query parameter or the CLOUD_REGION / GOOGLE_CLOUD_REGION environment variable, use a full fleet resource name 'projects/{project}/locations/{location}/fleets/{fleet_id}', or run on GCE")
+	ErrXDSMissingRegion       = errors.New("a region is required for the xDS policy manager: none was found in a full fleet resource name 'projects/{project}/locations/{location}/fleets/{fleet_id}', the CLOUD_REGION / GOOGLE_CLOUD_REGION environment variable, the 'region' URI query parameter, or the GCE instance zone")
 	ErrXDSInvalidInsecureFlag = errors.New("invalid 'insecure' URI query parameter, expected a boolean")
 
 	// Lifecycle errors.
@@ -545,11 +545,14 @@ func resolveProjectAndLocality(query url.Values, fleetLocation string) (projectN
 		region = query.Get(RegionQueryParam)
 	}
 
+	var zoneErr error
 	if defaultGCEMetadata != nil && defaultGCEMetadata.OnGCE() {
 		ctx, cancel := context.WithTimeout(context.Background(), defaultMetadataTimeout)
 		defer cancel()
 
-		if metaZone, zErr := defaultGCEMetadata.Zone(ctx); zErr == nil && metaZone != "" {
+		var metaZone string
+		metaZone, zoneErr = defaultGCEMetadata.Zone(ctx)
+		if zoneErr == nil && metaZone != "" {
 			zone = cleanZone(metaZone)
 			if region == "" {
 				region = regionFromZone(zone)
@@ -576,6 +579,9 @@ func resolveProjectAndLocality(query url.Values, fleetLocation string) (projectN
 		return "", "", "", "", ErrXDSMissingProject
 	}
 	if region == "" {
+		if zoneErr != nil {
+			return "", "", "", "", fmt.Errorf("%w: GCE zone lookup failed: %w", ErrXDSMissingRegion, zoneErr)
+		}
 		return "", "", "", "", ErrXDSMissingRegion
 	}
 	return projectNumber, projectID, region, zone, nil

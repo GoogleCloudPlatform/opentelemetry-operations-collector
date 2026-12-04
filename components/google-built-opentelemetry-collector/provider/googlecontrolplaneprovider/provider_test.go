@@ -291,8 +291,8 @@ func TestRetrieve_XDSServerUnreachable(t *testing.T) {
 	assert.NoError(t, p.Shutdown(context.Background()))
 }
 
-// TestRetrieve_XDSMissingRegion asserts that an xds:// URI no region can be
-// resolved for fails Retrieve instead of starting on an assumed region.
+// TestRetrieve_XDSMissingRegion asserts that Retrieve fails for an xds:// URI
+// whose region cannot be resolved, instead of starting on an assumed region.
 func TestRetrieve_XDSMissingRegion(t *testing.T) {
 	withFakeGCEMetadata(t)
 	t.Setenv("FLEET_ID", "1234")

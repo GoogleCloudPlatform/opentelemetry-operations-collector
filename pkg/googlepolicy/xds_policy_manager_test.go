@@ -42,6 +42,7 @@ type fakeGCEMetadata struct {
 	projectID        string
 	numericProjectID string
 	zone             string
+	zoneErr          error
 }
 
 func (f fakeGCEMetadata) OnGCE() bool                               { return f.onGCE }
@@ -49,7 +50,7 @@ func (f fakeGCEMetadata) ProjectID(context.Context) (string, error) { return f.p
 func (f fakeGCEMetadata) NumericProjectID(context.Context) (string, error) {
 	return f.numericProjectID, nil
 }
-func (f fakeGCEMetadata) Zone(context.Context) (string, error) { return f.zone, nil }
+func (f fakeGCEMetadata) Zone(context.Context) (string, error) { return f.zone, f.zoneErr }
 
 func init() {
 	// Disable live GCE metadata queries by default so unit and stream tests are
@@ -368,6 +369,20 @@ func TestNewXDSPolicyManager_ProjectAndRegionResolution(t *testing.T) {
 			_, err := NewXDSPolicyManager(logger, mustParse("xds://127.0.0.1:8080?gcp.fleet_id=fleet-1"), "collector-abc")
 			require.ErrorIs(t, err, ErrXDSMissingRegion, "zone %q", zone)
 		}
+	})
+
+	t.Run("GCE zone lookup error is reported with missing region", func(t *testing.T) {
+		clearXDSResolutionEnv(t)
+		zoneErr := errors.New("metadata unavailable")
+		withGCEMetadata(t, fakeGCEMetadata{
+			onGCE:            true,
+			projectID:        "my-project",
+			numericProjectID: "123456789",
+			zoneErr:          zoneErr,
+		})
+		_, err := NewXDSPolicyManager(logger, mustParse("xds://127.0.0.1:8080?gcp.fleet_id=fleet-1"), "collector-abc")
+		require.ErrorIs(t, err, ErrXDSMissingRegion)
+		require.ErrorIs(t, err, zoneErr)
 	})
 
 	t.Run("CLOUD_REGION environment variable takes precedence over the region query parameter", func(t *testing.T) {

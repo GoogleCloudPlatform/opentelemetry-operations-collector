@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -28,9 +29,19 @@ var CollectorID string
 var CollectorName string
 
 type hostnameFunc func() (string, error)
+type randomUUIDFunc func() (string, error)
+
+func defaultRandomUUID() (string, error) {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
 
 var (
-	getHostname hostnameFunc = os.Hostname
+	getHostname   hostnameFunc   = os.Hostname
+	newRandomUUID randomUUIDFunc = defaultRandomUUID
 
 	ErrFailedToGenerateCollectorID = errors.New("failed to generate collector ID")
 )
@@ -48,11 +59,23 @@ func GenerateCollectorID() error {
 	} else {
 		// Otherwise, try to detect a hostname from the environment and set the
 		// CollectorName to that.
-		var err error
-		CollectorName, err = getHostname()
+		hostname, err := getHostname()
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrFailedToGenerateCollectorID, err)
 		}
+		// Avoid hashing empty or loopback hostnames (e.g. "localhost" on
+		// serverless runtimes such as Cloud Run) into a colliding UUID across
+		// instances; fall back to a per-process random UUID instead.
+		if isDegenerateHostname(hostname) {
+			id, err := newRandomUUID()
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrFailedToGenerateCollectorID, err)
+			}
+			CollectorName = id
+			CollectorID = id
+			return nil
+		}
+		CollectorName = hostname
 	}
 
 	// Set CollectorID to a UUID v5 hash using CollectorUUIDNamespace and
@@ -65,4 +88,9 @@ func GenerateCollectorID() error {
 	CollectorID = uuid.NewSHA1(namespace, []byte(CollectorName)).String()
 
 	return nil
+}
+
+func isDegenerateHostname(hostname string) bool {
+	h := strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	return h == "" || strings.EqualFold(h, "localhost") || strings.EqualFold(h, "localhost.localdomain")
 }

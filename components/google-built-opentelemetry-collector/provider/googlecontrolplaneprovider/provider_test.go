@@ -130,6 +130,18 @@ func TestRetrieve(t *testing.T) {
 	assert.Nil(t, conf.Get("processors::resourcedetection/default_self_metrics::env"))
 	assert.Equal(t, true, conf.Get("processors::resourcedetection/default_self_metrics::system::resource_attributes::host.id::enabled"))
 	assert.Equal(t, false, conf.Get("processors::resourcedetection/default_self_metrics::system::resource_attributes::os.type::enabled"))
+	assert.Equal(t, "ignore", conf.Get("processors::filter/default_self_metrics::error_mode"))
+	assert.NotEmpty(t, conf.Get("processors::filter/default_self_metrics::metric_conditions"))
+
+	selfMetricProcs, ok := conf.Get("service::pipelines::metrics/default_self_metrics::processors").([]any)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, len(selfMetricProcs), 4)
+	assert.Equal(t, []any{
+		"resourcedetection/default_self_metrics",
+		"transform/default_self_metrics",
+		"filter/default_self_metrics",
+	}, selfMetricProcs[:3])
+	assert.NotContains(t, conf.Get("service::pipelines::logs/default_self_metrics::processors"), "filter/default_self_metrics")
 
 	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resourcedetection/googlecontrolplane::detectors"))
 	assert.Equal(t, false, conf.Get("processors::resourcedetection/googlecontrolplane::override"))

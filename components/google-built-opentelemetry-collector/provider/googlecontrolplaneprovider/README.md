@@ -20,3 +20,21 @@ The configuration this provider generates relies on the `confmap.enableMergeAppe
 The provider enables that gate itself the first time a `googlecontrolplane:` URI is retrieved. A Collector that does not use a `googlecontrolplane:` URI keeps the default merge behavior.
 
 Because the gate is enabled when the URI is retrieved, list the `googlecontrolplane:` URI before any other `--config` source. Sources listed before it are merged with each other before the gate is on.
+
+Pipeline `processors` lists are **replaced**, not appended, because processor ordering is significant in OpenTelemetry Collector `confmap`. Defining `processors` on a provider-generated pipeline (`logs/googlecontrolplane`, `metrics/googlecontrolplane`, or `traces/googlecontrolplane`) in a later `--config` source drops all generated processors on that pipeline (including `googlepolicy`, resource detection, transforms, and `queue_batch` processors); listing the local source first drops the local `processors` instead.
+
+To run custom processors on local receivers without replacing the generated processors, put the custom processors in a separate pipeline and feed them into the generated pipeline through a `forward` connector (which merges as a `receiver`):
+
+```yaml
+connectors:
+  forward/to_gcp: {}
+
+service:
+  pipelines:
+    logs/local:
+      receivers: [otlp/local]
+      processors: [attributes/custom]
+      exporters: [forward/to_gcp]
+    logs/googlecontrolplane:
+      receivers: [forward/to_gcp]
+```

@@ -12,6 +12,8 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor v0.167.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/processor/groupbyattrsprocessor v0.167.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor v1.6.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver v0.167.0
@@ -22,6 +24,8 @@ require (
 	go.opentelemetry.io/collector/confmap/provider/envprovider v1.73.0
 	go.opentelemetry.io/collector/confmap/provider/fileprovider v1.73.0
 	go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.73.0
+	go.opentelemetry.io/collector/connector v0.167.0
+	go.opentelemetry.io/collector/connector/forwardconnector v0.167.0
 	go.opentelemetry.io/collector/consumer v1.73.0
 	go.opentelemetry.io/collector/exporter v1.73.0
 	go.opentelemetry.io/collector/exporter/nopexporter v0.167.0
@@ -47,6 +51,7 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/event v0.167.0 // indirect
+	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/alecthomas/participle/v2 v2.1.4 // indirect
 	github.com/antchfx/xmlquery v1.5.2 // indirect
@@ -109,6 +114,7 @@ require (
 	github.com/knadh/koanf/v2 v2.4.1 // indirect
 	github.com/leodido/go-syslog/v4 v4.6.0 // indirect
 	github.com/leodido/ragel-machinery v0.0.0-20190525184631-5f46317e436b // indirect
+	github.com/lightstep/go-expohisto v1.0.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magefile/mage v1.15.0 // indirect
 	github.com/mdlayher/socket v0.8.0 // indirect
@@ -121,6 +127,8 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/coreinternal v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/filter v0.167.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/internal/pdatautil v0.167.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/expohisto v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl v1.6.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/contexts/xprofile v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl/xottl v0.167.0 // indirect
@@ -164,7 +172,6 @@ require (
 	go.opentelemetry.io/collector/config/configtelemetry v0.167.0 // indirect
 	go.opentelemetry.io/collector/config/configtls v1.73.0 // indirect
 	go.opentelemetry.io/collector/confmap/xconfmap v0.167.0 // indirect
-	go.opentelemetry.io/collector/connector v0.167.0 // indirect
 	go.opentelemetry.io/collector/connector/connectortest v0.167.0 // indirect
 	go.opentelemetry.io/collector/connector/xconnector v0.167.0 // indirect
 	go.opentelemetry.io/collector/consumer/consumererror v0.167.0 // indirect

@@ -21,6 +21,14 @@ option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-col
 // Enables Microsoft IIS metric collection (`iis` receiver) with
 // upstream default metrics.
 //
+// Emitted Metric Contract:
+// - `iis.site` and `iis.application_pool` are promoted from resource attributes
+//   to metric datapoint attributes and removed from resource attributes so each
+//   site and application pool exports as a distinct time series and
+//   `MetricFilterPolicy` rules can match them via `data_point_attribute_path`.
+// - Host-total metrics (such as `iis.thread.active`) are emitted without
+//   `iis.site` or `iis.application_pool` datapoint attributes.
+//
 // Policies are declarative, atomic, and transport-agnostic.
 //
 // Evaluation & Deduplication Semantics:

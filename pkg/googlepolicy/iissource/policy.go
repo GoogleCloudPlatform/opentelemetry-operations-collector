@@ -13,8 +13,10 @@
 // limitations under the License.
 
 // Package iissource compiles and evaluates IisSourcePolicy configurations.
-// It translates IisSourcePolicy definitions into OpenTelemetry Collector iis
-// receiver configurations for Microsoft IIS metric collection.
+// It translates IisSourcePolicy definitions into an OpenTelemetry Collector iis
+// receiver and preprocessing pipeline that promotes iis.site and
+// iis.application_pool onto metric datapoints before forwarding to the
+// canonical workload metrics pipeline.
 package iissource
 
 import (
@@ -41,7 +43,19 @@ const (
 	MaxCollectionIntervalSeconds int32 = 86400
 )
 
-var receiverID = component.MustNewIDWithName("iis", "googlecontrolplane")
+const (
+	// iisPipelineID is the dedicated preprocessing pipeline that normalizes IIS
+	// resource attributes onto metric datapoints and compacts identical resources
+	// before forwarding into metrics/googlecontrolplane.
+	iisPipelineID = "metrics/iis_googlecontrolplane"
+)
+
+var (
+	receiverID              = component.MustNewIDWithName("iis", "googlecontrolplane")
+	transformProcessorID    = component.MustNewIDWithName("transform", "iis_googlecontrolplane")
+	groupByAttrsProcessorID = component.MustNewIDWithName("groupbyattrs", "iis_googlecontrolplane")
+	forwardConnectorID      = component.MustNewIDWithName("forward", "iis_googlecontrolplane")
+)
 
 var (
 	// ErrNilProto is returned when a nil IisSourcePolicy protobuf is provided.
@@ -182,22 +196,80 @@ func (p *Policy) Consolidate(policies []googlepolicy.SourcePolicy) (googlepolicy
 	return NewPolicyFromProto(cloned)
 }
 
-// receiverConfig returns the map representation of the iis receiver configuration.
-// It is unexported and has no OS dependency so that configuration generation can
-// be fully tested on all platforms.
-func (p *Policy) receiverConfig() map[string]any {
+// pipelineConfig returns the map representation of the iis receiver,
+// normalization processors, forward connector, and dedicated preprocessing
+// pipeline. It is unexported and has no OS dependency so that configuration
+// generation can be fully tested on all platforms.
+//
+// Upstream iisreceiver emits iis.site and iis.application_pool as resource
+// attributes on separate ResourceMetrics per site and application pool (plus a
+// resource-less ResourceMetrics for host-total counters). Cloud Monitoring OTLP
+// ingestion (telemetry.googleapis.com) maps all of them onto the same
+// prometheus_target Monitored Resource, drops non-target resource attributes
+// from individual metric time series, and synthesizes one target_info/gauge
+// point per ResourceMetrics. Without normalization, per-site and per-pool
+// series collide with Duplicate TimeSeries rejections and target_info collides
+// across ResourceMetrics in the same export request.
+//
+// The preprocessing pipeline copies iis.site and iis.application_pool onto
+// datapoint attributes, strips them from resource attributes, compacts the now
+// identical ResourceMetrics into a single ResourceMetrics via groupbyattrs, and
+// forwards the result into metrics/googlecontrolplane.
+func (p *Policy) pipelineConfig() map[string]any {
 	return map[string]any{
 		"receivers": map[string]any{
 			receiverID.String(): map[string]any{
 				"collection_interval": fmt.Sprintf("%ds", p.EffectiveCollectionIntervalSeconds()),
 			},
 		},
+		"processors": map[string]any{
+			transformProcessorID.String(): map[string]any{
+				"error_mode": "ignore",
+				"metric_statements": []any{
+					map[string]any{
+						"context": "datapoint",
+						"statements": []any{
+							// The `where ... != nil` guards are load-bearing: on ottl >= v0.162.0,
+							// set() writes an empty value (ValueTypeEmpty) when the source resolves
+							// to nil rather than skipping, which would stamp empty iis.site or
+							// iis.application_pool attributes onto unrelated IIS metrics.
+							`set(datapoint.attributes["iis.site"], resource.attributes["iis.site"]) where resource.attributes["iis.site"] != nil`,
+							`set(datapoint.attributes["iis.application_pool"], resource.attributes["iis.application_pool"]) where resource.attributes["iis.application_pool"] != nil`,
+						},
+					},
+					map[string]any{
+						"context": "resource",
+						"statements": []any{
+							`delete_key(resource.attributes, "iis.site")`,
+							`delete_key(resource.attributes, "iis.application_pool")`,
+						},
+					},
+				},
+			},
+			groupByAttrsProcessorID.String(): map[string]any{},
+		},
+		"connectors": map[string]any{
+			forwardConnectorID.String(): map[string]any{},
+		},
+		"service": map[string]any{
+			"pipelines": map[string]any{
+				iisPipelineID: map[string]any{
+					"receivers": []any{receiverID.String()},
+					"processors": []any{
+						transformProcessorID.String(),
+						groupByAttrsProcessorID.String(),
+					},
+					"exporters": []any{forwardConnectorID.String()},
+				},
+			},
+		},
 	}
 }
 
-// Evaluate produces the confmap for the iis receiver.
-// It configures the collection_interval using the effective collection interval in seconds.
-// On non-Windows platforms, it returns an empty configuration because Microsoft IIS is Windows-only.
+// Evaluate produces the confmap for the iis receiver and its normalization
+// pipeline. It configures collection_interval using the effective collection
+// interval in seconds. On non-Windows platforms, it returns an empty
+// configuration because Microsoft IIS is Windows-only.
 func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("policy %q failed validation: %w", p.PolicyName(), err)
@@ -207,16 +279,17 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 		return confmap.New(), nil
 	}
 
-	return confmap.NewFromStringMap(p.receiverConfig()), nil
+	return confmap.NewFromStringMap(p.pipelineConfig()), nil
 }
 
-// MetricReceiverIDs returns the component IDs of metric receivers synthesized by this policy.
-// On non-Windows platforms, it returns nil because Microsoft IIS is Windows-only.
+// MetricReceiverIDs returns the forward connector ID feeding normalized IIS
+// metrics into metrics/googlecontrolplane. On non-Windows platforms, it
+// returns nil because Microsoft IIS is Windows-only.
 func (p *Policy) MetricReceiverIDs() []component.ID {
 	if !isWindows {
 		return nil
 	}
-	return []component.ID{receiverID}
+	return []component.ID{forwardConnectorID}
 }
 
 // LogReceiverIDs returns nil because IisSourcePolicy only handles the metrics signal.

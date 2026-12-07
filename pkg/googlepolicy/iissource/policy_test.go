@@ -149,7 +149,7 @@ func TestPolicy_ReceiverIDs(t *testing.T) {
 	require.NoError(t, err)
 
 	if isWindows {
-		assert.Equal(t, []component.ID{receiverID}, pol.MetricReceiverIDs())
+		assert.Equal(t, []component.ID{forwardConnectorID}, pol.MetricReceiverIDs())
 	} else {
 		assert.Nil(t, pol.MetricReceiverIDs())
 	}
@@ -181,7 +181,59 @@ func TestPolicy_EffectiveCollectionIntervalSeconds(t *testing.T) {
 	})
 }
 
-func TestPolicy_ReceiverConfig(t *testing.T) {
+func assertIISPipelineConfig(t *testing.T, raw map[string]any, wantInterval string) {
+	t.Helper()
+
+	receivers, ok := raw["receivers"].(map[string]any)
+	require.True(t, ok, "receivers key must be a map")
+	iisCfg, ok := receivers[receiverID.String()].(map[string]any)
+	require.True(t, ok, "iis receiver must be present")
+	assert.Equal(t, wantInterval, iisCfg["collection_interval"])
+
+	processors, ok := raw["processors"].(map[string]any)
+	require.True(t, ok, "processors key must be a map")
+	transformCfg, ok := processors[transformProcessorID.String()].(map[string]any)
+	require.True(t, ok, "transform/iis_googlecontrolplane processor must be present")
+	assert.Equal(t, "ignore", transformCfg["error_mode"])
+	assert.Equal(t, []any{
+		map[string]any{
+			"context": "datapoint",
+			"statements": []any{
+				`set(datapoint.attributes["iis.site"], resource.attributes["iis.site"]) where resource.attributes["iis.site"] != nil`,
+				`set(datapoint.attributes["iis.application_pool"], resource.attributes["iis.application_pool"]) where resource.attributes["iis.application_pool"] != nil`,
+			},
+		},
+		map[string]any{
+			"context": "resource",
+			"statements": []any{
+				`delete_key(resource.attributes, "iis.site")`,
+				`delete_key(resource.attributes, "iis.application_pool")`,
+			},
+		},
+	}, transformCfg["metric_statements"])
+
+	groupByCfg, ok := processors[groupByAttrsProcessorID.String()].(map[string]any)
+	require.True(t, ok, "groupbyattrs/iis_googlecontrolplane processor must be present")
+	assert.Empty(t, groupByCfg)
+
+	connectors, ok := raw["connectors"].(map[string]any)
+	require.True(t, ok, "connectors key must be a map")
+	forwardCfg, ok := connectors[forwardConnectorID.String()].(map[string]any)
+	require.True(t, ok, "forward/iis_googlecontrolplane connector must be present")
+	assert.Empty(t, forwardCfg)
+
+	serviceMap, ok := raw["service"].(map[string]any)
+	require.True(t, ok, "service key must be a map")
+	pipelinesMap, ok := serviceMap["pipelines"].(map[string]any)
+	require.True(t, ok, "service.pipelines key must be a map")
+	iisPipeline, ok := pipelinesMap[iisPipelineID].(map[string]any)
+	require.True(t, ok, "metrics/iis_googlecontrolplane pipeline must be present")
+	assert.Equal(t, []any{receiverID.String()}, iisPipeline["receivers"])
+	assert.Equal(t, []any{transformProcessorID.String(), groupByAttrsProcessorID.String()}, iisPipeline["processors"])
+	assert.Equal(t, []any{forwardConnectorID.String()}, iisPipeline["exporters"])
+}
+
+func TestPolicy_PipelineConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("default interval", func(t *testing.T) {
@@ -191,13 +243,7 @@ func TestPolicy_ReceiverConfig(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		raw := pol.receiverConfig()
-		receivers, ok := raw["receivers"].(map[string]any)
-		require.True(t, ok, "receivers key must be a map")
-
-		iisCfg, ok := receivers[receiverID.String()].(map[string]any)
-		require.True(t, ok, "iis receiver must be present")
-		assert.Equal(t, "60s", iisCfg["collection_interval"])
+		assertIISPipelineConfig(t, pol.pipelineConfig(), "60s")
 	})
 
 	t.Run("custom interval", func(t *testing.T) {
@@ -208,13 +254,7 @@ func TestPolicy_ReceiverConfig(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		raw := pol.receiverConfig()
-		receivers, ok := raw["receivers"].(map[string]any)
-		require.True(t, ok)
-
-		iisCfg, ok := receivers[receiverID.String()].(map[string]any)
-		require.True(t, ok)
-		assert.Equal(t, "15s", iisCfg["collection_interval"])
+		assertIISPipelineConfig(t, pol.pipelineConfig(), "15s")
 	})
 }
 
@@ -232,12 +272,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 	require.NotNil(t, conf)
 
 	if isWindows {
-		raw := conf.ToStringMap()
-		receivers, ok := raw["receivers"].(map[string]any)
-		require.True(t, ok)
-		iisCfg, ok := receivers[receiverID.String()].(map[string]any)
-		require.True(t, ok)
-		assert.Equal(t, "15s", iisCfg["collection_interval"])
+		assertIISPipelineConfig(t, conf.ToStringMap(), "15s")
 	} else {
 		assert.Empty(t, conf.ToStringMap())
 	}
@@ -390,18 +425,13 @@ func TestPolicy_Consolidate(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, int32(15), ip.EffectiveCollectionIntervalSeconds())
 
-		// Always verify receiverConfig() on all platforms to ensure Windows config is checked in Linux CI
-		cfg := ip.receiverConfig()
-		receivers := cfg["receivers"].(map[string]any)
-		iisCfg := receivers[receiverID.String()].(map[string]any)
-		assert.Equal(t, "15s", iisCfg["collection_interval"])
+		// Always verify pipelineConfig() on all platforms to ensure Windows config is checked in Linux CI
+		assertIISPipelineConfig(t, ip.pipelineConfig(), "15s")
 
 		conf, err := res.(googlepolicy.ComponentPolicy).Evaluate(context.Background())
 		require.NoError(t, err)
 		if isWindows {
-			raw := conf.ToStringMap()
-			iisCfg := raw["receivers"].(map[string]any)[receiverID.String()].(map[string]any)
-			assert.Equal(t, "15s", iisCfg["collection_interval"])
+			assertIISPipelineConfig(t, conf.ToStringMap(), "15s")
 		} else {
 			assert.Empty(t, conf.ToStringMap())
 		}

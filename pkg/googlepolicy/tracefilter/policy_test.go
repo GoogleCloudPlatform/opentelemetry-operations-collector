@@ -1346,3 +1346,39 @@ func TestDriverRoutesItsProto(t *testing.T) {
 	require.True(t, ok, "no policy type is registered for %s, so trace filter policies cannot be routed", protoName)
 	assert.Equal(t, PolicyType, got)
 }
+
+func TestFilterTrace_DuplicateOTLPKeys(t *testing.T) {
+	unmarshalTrace := func(t *testing.T, rawJSON string) googlepolicy.TraceContext {
+		t.Helper()
+		var u ptrace.JSONUnmarshaler
+		td, err := u.UnmarshalTraces([]byte(rawJSON))
+		require.NoError(t, err)
+		rs := td.ResourceSpans().At(0)
+		ss := rs.ScopeSpans().At(0)
+		return traceContext(ss.Spans().At(0), ss, rs)
+	}
+
+	dropSpan, err := NewPolicyFromProto(dropPolicy(
+		"drop-dup-span",
+		&policyv1.TraceFieldSelector{
+			Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"dup_span"}},
+			},
+		},
+		equalsString("drop_val"),
+		false,
+	))
+	require.NoError(t, err)
+
+	safeThenDrop := unmarshalTrace(t, `{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"s","attributes":[
+		{"key":"dup_span","value":{"stringValue":"safe_val"}},
+		{"key":"dup_span","value":{"stringValue":"drop_val"}}
+	]}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterDrop, dropSpan.FilterTrace(safeThenDrop))
+
+	dropThenSafe := unmarshalTrace(t, `{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"s","attributes":[
+		{"key":"dup_span","value":{"stringValue":"drop_val"}},
+		{"key":"dup_span","value":{"stringValue":"safe_val"}}
+	]}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterNoMatch, dropSpan.FilterTrace(dropThenSafe))
+}

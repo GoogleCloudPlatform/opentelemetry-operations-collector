@@ -30,13 +30,17 @@ func (e *Evaluator) TransformLogs(ld plog.Logs) {
 
 	ld.ResourceLogs().RemoveIf(func(rl plog.ResourceLogs) bool {
 		resource := rl.Resource()
+		deduplicateMap(resource.Attributes())
 		resourceSchemaURL := rl.SchemaUrl()
 
 		rl.ScopeLogs().RemoveIf(func(sl plog.ScopeLogs) bool {
 			scope := sl.Scope()
+			deduplicateMap(scope.Attributes())
 			scopeSchemaURL := sl.SchemaUrl()
 
 			sl.LogRecords().RemoveIf(func(lr plog.LogRecord) bool {
+				deduplicateMap(lr.Attributes())
+				deduplicateValue(lr.Body())
 				ctx := LogContext{
 					Record:            lr,
 					Resource:          resource,

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/plog"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -900,4 +901,275 @@ func TestCompileStringRedactor(t *testing.T) {
 	// Invalid regex returns error.
 	_, err = CompileStringRedactor("[invalid", "val")
 	assert.Error(t, err)
+}
+
+func unmarshalLogAttrs(t *testing.T, attrsJSON string) (plog.Logs, pcommon.Map) {
+	t.Helper()
+	raw := []byte(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":` + attrsJSON + `}]}]}]}`)
+	var u plog.JSONUnmarshaler
+	ld, err := u.UnmarshalLogs(raw)
+	require.NoError(t, err)
+	return ld, ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes()
+}
+
+func collectMapEntries(m pcommon.Map) [][2]string {
+	var out [][2]string
+	m.Range(func(k string, v pcommon.Value) bool {
+		out = append(out, [2]string{k, v.AsString()})
+		return true
+	})
+	return out
+}
+
+func TestDuplicateKeys_EvalAndPathExists(t *testing.T) {
+	t.Run("flat duplicates use last-write-wins and do not mutate read-only logs", func(t *testing.T) {
+		ld, attrs := unmarshalLogAttrs(t, `[
+			{"key": "dup", "value": {"stringValue": "first"}},
+			{"key": "dup", "value": {"stringValue": "second"}},
+			{"key": "dup", "value": {"stringValue": "third"}}
+		]`)
+		ld.MarkReadOnly()
+
+		steps := []PathStep{{Key: "dup"}}
+		got, ok := EvalPath(attrs, steps)
+		require.True(t, ok)
+		assert.Equal(t, "third", got)
+
+		v, ok := EvalPathValue(attrs, steps)
+		require.True(t, ok)
+		assert.Equal(t, "third", v.Str())
+
+		assert.True(t, PathExists(attrs, steps))
+	})
+
+	t.Run("nested duplicates under duplicate parent maps use last-write-wins", func(t *testing.T) {
+		ld, attrs := unmarshalLogAttrs(t, `[
+			{"key": "parent", "value": {"kvlistValue": {"values": [
+				{"key": "inner", "value": {"stringValue": "p1_inner"}},
+				{"key": "only_first", "value": {"stringValue": "shadowed"}}
+			]}}},
+			{"key": "parent", "value": {"kvlistValue": {"values": [
+				{"key": "inner", "value": {"stringValue": "p2_first"}},
+				{"key": "inner", "value": {"stringValue": "p2_last"}}
+			]}}}
+		]`)
+		ld.MarkReadOnly()
+
+		got, ok := EvalPath(attrs, []PathStep{{Key: "parent"}, {Key: "inner"}})
+		require.True(t, ok)
+		assert.Equal(t, "p2_last", got)
+
+		_, ok = EvalPath(attrs, []PathStep{{Key: "parent"}, {Key: "only_first"}})
+		assert.False(t, ok)
+		assert.False(t, PathExists(attrs, []PathStep{{Key: "parent"}, {Key: "only_first"}}))
+	})
+
+	t.Run("mixed scalar and map duplicate parents follow last-write-wins", func(t *testing.T) {
+		_, scalarThenMap := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"stringValue": "scalar"}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "k", "value": {"stringValue": "from_map"}}
+			]}}}
+		]`)
+		got, ok := EvalPath(scalarThenMap, []PathStep{{Key: "p"}, {Key: "k"}})
+		require.True(t, ok)
+		assert.Equal(t, "from_map", got)
+		assert.True(t, PathExists(scalarThenMap, []PathStep{{Key: "p"}, {Key: "k"}}))
+		assert.False(t, PathExists(scalarThenMap, []PathStep{{Key: "p"}, {Key: "missing"}}))
+
+		_, mapThenScalar := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "k", "value": {"stringValue": "from_map"}}
+			]}}},
+			{"key": "p", "value": {"stringValue": "scalar"}}
+		]`)
+		_, ok = EvalPath(mapThenScalar, []PathStep{{Key: "p"}, {Key: "k"}})
+		assert.False(t, ok)
+		assert.True(t, PathExists(mapThenScalar, []PathStep{{Key: "p"}, {Key: "k"}}))
+	})
+}
+
+func TestDuplicateKeys_VisitPathValues(t *testing.T) {
+	t.Run("visits all flat duplicates", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "secret", "value": {"stringValue": "[REDACTED]"}},
+			{"key": "secret", "value": {"stringValue": "SECOND_SECRET"}},
+			{"key": "other", "value": {"stringValue": "keep"}}
+		]`)
+		modified := VisitPathValues(attrs, []PathStep{{Key: "secret"}}, func(v pcommon.Value) bool {
+			if v.Str() == "[REDACTED]" {
+				return false
+			}
+			v.SetStr("[REDACTED]")
+			return true
+		})
+		assert.True(t, modified)
+		assert.Equal(t, [][2]string{
+			{"secret", "[REDACTED]"},
+			{"secret", "[REDACTED]"},
+			{"other", "keep"},
+		}, collectMapEntries(attrs))
+	})
+
+	t.Run("visits all nested duplicates across duplicate parents and skips non-maps", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"stringValue": "not-a-map"}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "secret", "value": {"stringValue": "S1"}}
+			]}}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "secret", "value": {"stringValue": "S2"}},
+				{"key": "secret", "value": {"stringValue": "S3"}}
+			]}}}
+		]`)
+		var seen []string
+		modified := VisitPathValues(attrs, []PathStep{{Key: "p"}, {Key: "secret"}}, func(v pcommon.Value) bool {
+			seen = append(seen, v.Str())
+			v.SetStr("[REDACTED]")
+			return true
+		})
+		assert.True(t, modified)
+		assert.Equal(t, []string{"S1", "S2", "S3"}, seen)
+
+		// Second pass sees all values already redacted -> returns false.
+		modified = VisitPathValues(attrs, []PathStep{{Key: "p"}, {Key: "secret"}}, func(v pcommon.Value) bool {
+			return v.Str() != "[REDACTED]"
+		})
+		assert.False(t, modified)
+	})
+}
+
+func TestDuplicateKeys_SettersAndRemovers(t *testing.T) {
+	t.Run("CompilePathSetter flat upsert prunes trailing duplicates", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "k", "value": {"stringValue": "A"}},
+			{"key": "other", "value": {"stringValue": "keep"}},
+			{"key": "k", "value": {"stringValue": "B"}}
+		]`)
+		setNoUpsert, err := CompilePathSetter(&policyv1.AttributePath{Segments: []string{"k"}}, "log", strValue("NOPE"), false)
+		require.NoError(t, err)
+		assert.False(t, setNoUpsert(attrs))
+		assert.Equal(t, 3, attrs.Len())
+
+		setUpsert, err := CompilePathSetter(&policyv1.AttributePath{Segments: []string{"k"}}, "log", strValue("UPSERTED"), true)
+		require.NoError(t, err)
+		assert.True(t, setUpsert(attrs))
+		assert.Equal(t, [][2]string{
+			{"k", "UPSERTED"},
+			{"other", "keep"},
+		}, collectMapEntries(attrs))
+	})
+
+	t.Run("CompilePathSetter nested upsert updates last parent and prunes shadowed parents and duplicate leaves", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "leaf", "value": {"stringValue": "P1"}}
+			]}}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "leaf", "value": {"stringValue": "P2_A"}},
+				{"key": "keep", "value": {"stringValue": "yes"}},
+				{"key": "leaf", "value": {"stringValue": "P2_B"}}
+			]}}}
+		]`)
+		setNested, err := CompilePathSetter(&policyv1.AttributePath{Segments: []string{"p", "leaf"}}, "log", strValue("NEW"), true)
+		require.NoError(t, err)
+		assert.True(t, setNested(attrs))
+
+		assert.Equal(t, 1, attrs.Len())
+		pVal, ok := attrs.Get("p")
+		require.True(t, ok)
+		assert.Equal(t, [][2]string{
+			{"leaf", "NEW"},
+			{"keep", "yes"},
+		}, collectMapEntries(pVal.Map()))
+	})
+
+	t.Run("CompilePathSetter nested non-upsert inserts into last parent when missing there and fails open on trailing scalar", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "leaf", "value": {"stringValue": "shadowed"}}
+			]}}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "other", "value": {"stringValue": "keep"}}
+			]}}}
+		]`)
+		setNestedNoUpsert, err := CompilePathSetter(&policyv1.AttributePath{Segments: []string{"p", "leaf"}}, "log", strValue("ADDED"), false)
+		require.NoError(t, err)
+		assert.True(t, setNestedNoUpsert(attrs))
+		assert.Equal(t, 1, attrs.Len())
+		pVal, ok := attrs.Get("p")
+		require.True(t, ok)
+		assert.Equal(t, [][2]string{
+			{"other", "keep"},
+			{"leaf", "ADDED"},
+		}, collectMapEntries(pVal.Map()))
+
+		_, blockedAttrs := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"kvlistValue": {"values": []}}},
+			{"key": "p", "value": {"stringValue": "scalar"}}
+		]`)
+		setUpsert, err := CompilePathSetter(&policyv1.AttributePath{Segments: []string{"p", "leaf"}}, "log", strValue("NEW"), true)
+		require.NoError(t, err)
+		assert.False(t, setUpsert(blockedAttrs))
+		assert.Equal(t, 2, blockedAttrs.Len())
+	})
+
+	t.Run("CompilePathValueSetter preserves srcVal when aliasing same map with duplicate target parents", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "y", "value": {"stringValue": "old1"}}
+			]}}},
+			{"key": "x", "value": {"stringValue": "HELLO"}},
+			{"key": "p", "value": {"kvlistValue": {"values": [
+				{"key": "y", "value": {"stringValue": "old2"}},
+				{"key": "y", "value": {"stringValue": "old3"}}
+			]}}}
+		]`)
+		srcVal, ok := EvalPathValue(attrs, []PathStep{{Key: "x"}})
+		require.True(t, ok)
+
+		setVal, err := CompilePathValueSetter(&policyv1.AttributePath{Segments: []string{"p", "y"}}, "log", true)
+		require.NoError(t, err)
+		assert.True(t, setVal(attrs, srcVal))
+
+		pVal, ok := attrs.Get("p")
+		require.True(t, ok)
+		assert.Equal(t, [][2]string{{"y", "HELLO"}}, collectMapEntries(pVal.Map()))
+		// Exactly one "p" and one "x" remain.
+		assert.Equal(t, 2, attrs.Len())
+	})
+
+	t.Run("CompilePathRemover removes nested key from all duplicate parent maps", func(t *testing.T) {
+		_, attrs := unmarshalLogAttrs(t, `[
+			{"key": "dup_parent", "value": {"stringValue": "scalar"}},
+			{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+				{"key": "secret", "value": {"stringValue": "P1_SEC"}},
+				{"key": "keep", "value": {"stringValue": "K1"}}
+			]}}},
+			{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+				{"key": "secret", "value": {"stringValue": "P2_SEC"}},
+				{"key": "secret", "value": {"stringValue": "P2_SEC_DUP"}},
+				{"key": "keep", "value": {"stringValue": "K2"}}
+			]}}}
+		]`)
+		rm, err := CompilePathRemover(&policyv1.AttributePath{Segments: []string{"dup_parent", "secret"}}, "log")
+		require.NoError(t, err)
+		assert.True(t, rm(attrs))
+		assert.False(t, rm(attrs))
+
+		// Verify no parent map retains "secret" while scalar and "keep" entries survive.
+		mapCount := 0
+		attrs.Range(func(k string, v pcommon.Value) bool {
+			require.Equal(t, "dup_parent", k)
+			if v.Type() == pcommon.ValueTypeMap {
+				mapCount++
+				_, hasSecret := v.Map().Get("secret")
+				assert.False(t, hasSecret)
+				_, hasKeep := v.Map().Get("keep")
+				assert.True(t, hasKeep)
+			}
+			return true
+		})
+		assert.Equal(t, 2, mapCount)
+	})
 }

@@ -29,13 +29,16 @@ func (e *Evaluator) TransformTraces(td ptrace.Traces) {
 
 	td.ResourceSpans().RemoveIf(func(rs ptrace.ResourceSpans) bool {
 		resource := rs.Resource()
+		deduplicateMap(resource.Attributes())
 		resourceSchemaURL := rs.SchemaUrl()
 
 		rs.ScopeSpans().RemoveIf(func(ss ptrace.ScopeSpans) bool {
 			scope := ss.Scope()
+			deduplicateMap(scope.Attributes())
 			scopeSchemaURL := ss.SchemaUrl()
 
 			ss.Spans().RemoveIf(func(span ptrace.Span) bool {
+				deduplicateMap(span.Attributes())
 				ctx := TraceContext{
 					Span:              span,
 					Resource:          resource,

@@ -29,10 +29,12 @@ func (e *Evaluator) TransformMetrics(md pmetric.Metrics) {
 
 	md.ResourceMetrics().RemoveIf(func(rm pmetric.ResourceMetrics) bool {
 		resource := rm.Resource()
+		deduplicateMap(resource.Attributes())
 		resourceSchemaURL := rm.SchemaUrl()
 
 		rm.ScopeMetrics().RemoveIf(func(sm pmetric.ScopeMetrics) bool {
 			scope := sm.Scope()
+			deduplicateMap(scope.Attributes())
 			scopeSchemaURL := sm.SchemaUrl()
 
 			sm.Metrics().RemoveIf(func(m pmetric.Metric) bool {
@@ -92,6 +94,10 @@ func (e *Evaluator) transformMetricDataPoints(m pmetric.Metric, ctx MetricContex
 
 	// With no datapoint-level policies (or no datapoints to inspect, such as
 	// untyped MetricTypeEmpty or empty series), the instrument verdict is final.
+	// Datapoint attribute deduplication stays inside pruneDatapoints so
+	// instrument-only policies and instrument-level KEEP exemptions preserve
+	// their O(1)-per-instrument fast path; any future policy that inspects or
+	// mutates datapoint attributes must deduplicate dp.Attributes() first.
 	if datapointCount == 0 || !e.hasDatapointMetricFilterPolicies {
 		return instrumentDrop
 	}
@@ -132,6 +138,7 @@ type datapointSlice[DP datapoint] interface {
 // and only datapoint-level policies are evaluated inside the loop.
 func pruneDatapoints[DP datapoint, S datapointSlice[DP]](e *Evaluator, datapoints S, base MetricContext, instrumentDrop bool) {
 	datapoints.RemoveIf(func(dp DP) bool {
+		deduplicateMap(dp.Attributes())
 		ctx := base
 		ctx.DatapointAttributes = dp.Attributes()
 		return e.evalDatapointMetricPolicies(ctx, instrumentDrop)

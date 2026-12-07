@@ -1770,3 +1770,65 @@ func TestDriverRoutesItsProto(t *testing.T) {
 	require.True(t, ok, "no policy type is registered for %s, so log filter policies cannot be routed", protoName)
 	assert.Equal(t, PolicyType, got)
 }
+
+func TestFilterLog_DuplicateOTLPKeys(t *testing.T) {
+	unmarshalLog := func(t *testing.T, rawJSON string) googlepolicy.LogContext {
+		t.Helper()
+		var u plog.JSONUnmarshaler
+		ld, err := u.UnmarshalLogs([]byte(rawJSON))
+		require.NoError(t, err)
+		rl := ld.ResourceLogs().At(0)
+		sl := rl.ScopeLogs().At(0)
+		return logContext(sl.LogRecords().At(0), sl, rl)
+	}
+
+	dropAttr, err := NewPolicyFromProto(&policyv1.LogFilterPolicy{
+		Id:     "drop-dup-attr",
+		Action: policyv1.Action_ACTION_DROP.Enum(),
+		Matchers: []*policyv1.LogMatcher{{
+			Target: &policyv1.LogFieldSelector{
+				Target: &policyv1.LogFieldSelector_LogAttributePath{
+					LogAttributePath: &policyv1.AttributePath{Segments: []string{"dup_filter"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "drop_val"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	keepTrusted, err := NewPolicyFromProto(&policyv1.LogFilterPolicy{
+		Id:     "keep-trusted",
+		Action: policyv1.Action_ACTION_KEEP.Enum(),
+		Matchers: []*policyv1.LogMatcher{{
+			Target: &policyv1.LogFieldSelector{
+				Target: &policyv1.LogFieldSelector_LogAttributePath{
+					LogAttributePath: &policyv1.AttributePath{Segments: []string{"dup_keep"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "trusted"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	safeThenDrop := unmarshalLog(t, `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[
+		{"key":"dup_filter","value":{"stringValue":"safe_val"}},
+		{"key":"dup_filter","value":{"stringValue":"drop_val"}},
+		{"key":"dup_keep","value":{"stringValue":"trusted"}},
+		{"key":"dup_keep","value":{"stringValue":"untrusted"}}
+	]}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterDrop, dropAttr.FilterLog(safeThenDrop))
+	assert.Equal(t, googlepolicy.FilterNoMatch, keepTrusted.FilterLog(safeThenDrop))
+
+	dropThenSafe := unmarshalLog(t, `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[
+		{"key":"dup_filter","value":{"stringValue":"drop_val"}},
+		{"key":"dup_filter","value":{"stringValue":"safe_val"}},
+		{"key":"dup_keep","value":{"stringValue":"untrusted"}},
+		{"key":"dup_keep","value":{"stringValue":"trusted"}}
+	]}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterNoMatch, dropAttr.FilterLog(dropThenSafe))
+	assert.Equal(t, googlepolicy.FilterKeep, keepTrusted.FilterLog(dropThenSafe))
+}

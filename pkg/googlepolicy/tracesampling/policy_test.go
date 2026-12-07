@@ -255,3 +255,42 @@ func TestStatisticalDistribution(t *testing.T) {
 	// 3 sigma = 1.5%. So actualPercent should be within [47.5, 52.5].
 	assert.InDelta(t, targetPercent, actualPercent, 2.5, "actual sampling rate %v deviated from target %v", actualPercent, targetPercent)
 }
+
+func TestMatchesTrace_DuplicateOTLPKeys(t *testing.T) {
+	t.Parallel()
+
+	pol, err := NewPolicyFromProto(&policyv1.TraceSamplingPolicy{
+		Id:              "sample-dup-span",
+		SamplingPercent: 10.0,
+		Matchers: []*policyv1.TraceMatcher{{
+			Target: &policyv1.TraceFieldSelector{
+				Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"dup_span"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "sample_me"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	var u ptrace.JSONUnmarshaler
+	tdMatch, err := u.UnmarshalTraces([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"s","attributes":[
+		{"key":"dup_span","value":{"stringValue":"other"}},
+		{"key":"dup_span","value":{"stringValue":"sample_me"}}
+	]}]}]}]}`))
+	require.NoError(t, err)
+	assert.True(t, pol.MatchesTrace(googlepolicy.TraceContext{
+		Span: tdMatch.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0),
+	}))
+
+	tdNoMatch, err := u.UnmarshalTraces([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"s","attributes":[
+		{"key":"dup_span","value":{"stringValue":"sample_me"}},
+		{"key":"dup_span","value":{"stringValue":"other"}}
+	]}]}]}]}`))
+	require.NoError(t, err)
+	assert.False(t, pol.MatchesTrace(googlepolicy.TraceContext{
+		Span: tdNoMatch.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0),
+	}))
+}

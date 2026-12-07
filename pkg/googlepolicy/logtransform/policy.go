@@ -711,17 +711,16 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 		return nil, err
 	}
 
+	redactVal := func(val pcommon.Value) bool {
+		return redactAnyValue(val, hasRegex, redactStr, replacement)
+	}
 	switch {
 	case isLogAttr:
 		return func(ctx googlepolicy.LogContext) bool {
 			if ctx.Record == (plog.LogRecord{}) {
 				return false
 			}
-			val, ok := matcher.EvalPathValue(ctx.Record.Attributes(), steps)
-			if !ok {
-				return false
-			}
-			return redactAnyValue(val, hasRegex, redactStr, replacement)
+			return matcher.VisitPathValues(ctx.Record.Attributes(), steps, redactVal)
 		}, nil
 
 	case isBodyField:
@@ -733,11 +732,7 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 			if body.Type() != pcommon.ValueTypeMap {
 				return false
 			}
-			val, ok := matcher.EvalPathValue(body.Map(), steps)
-			if !ok {
-				return false
-			}
-			return redactAnyValue(val, hasRegex, redactStr, replacement)
+			return matcher.VisitPathValues(body.Map(), steps, redactVal)
 		}, nil
 
 	case isRecordField:

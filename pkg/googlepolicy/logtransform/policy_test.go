@@ -2543,3 +2543,164 @@ func TestPolicyValidationAtomicMultiStageAndUnknownRedactionWireField(t *testing
 		assert.Equal(t, googlepolicy.PolicyClassTransformation, ps.FailedPolicies[0].Class)
 	})
 }
+
+func TestTransformLog_DuplicateOTLPKeys(t *testing.T) {
+	unmarshalRecord := func(t *testing.T, rawJSON string) plog.LogRecord {
+		t.Helper()
+		var u plog.JSONUnmarshaler
+		ld, err := u.UnmarshalLogs([]byte(rawJSON))
+		require.NoError(t, err)
+		return ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0)
+	}
+
+	t.Run("redacts all duplicate attribute and body entries including nested duplicate parents", func(t *testing.T) {
+		lr := unmarshalRecord(t, `{
+			"resourceLogs": [{
+				"scopeLogs": [{
+					"logRecords": [{
+						"body": {
+							"kvlistValue": {
+								"values": [
+									{"key": "dup_body_sec", "value": {"stringValue": "BODY_SECRET_1"}},
+									{"key": "dup_body_sec", "value": {"stringValue": "BODY_SECRET_2"}}
+								]
+							}
+						},
+						"attributes": [
+							{"key": "dup_secret", "value": {"stringValue": "[REDACTED]"}},
+							{"key": "dup_secret", "value": {"stringValue": "SECOND_SECRET"}},
+							{"key": "dup_regex", "value": {"stringValue": "safe"}},
+							{"key": "dup_regex", "value": {"stringValue": "token=abc123"}},
+							{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+								{"key": "secret", "value": {"stringValue": "P1_SEC"}}
+							]}}},
+							{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+								{"key": "secret", "value": {"stringValue": "P2_SEC"}}
+							]}}}
+						]
+					}]
+				}]
+			}]
+		}`)
+
+		pol, err := NewPolicyFromProto(&policyv1.LogTransformPolicy{
+			Id: "redact-dups",
+			Redactions: []*policyv1.LogRedaction{
+				{Target: logTargetAttr("dup_secret")},
+				{
+					Target:  logTargetAttr("dup_regex"),
+					Pattern: &policyv1.LogRedaction_Regex{Regex: `token=\w+`},
+				},
+				{Target: logTargetAttr("dup_parent", "secret")},
+				{Target: logTargetBodyField("dup_body_sec")},
+			},
+		})
+		require.NoError(t, err)
+
+		res := pol.TransformLog(googlepolicy.LogContext{Record: lr})
+		assert.Equal(t, googlepolicy.TransformModified, res)
+
+		lr.Attributes().Range(func(k string, v pcommon.Value) bool {
+			switch k {
+			case "dup_secret":
+				assert.Equal(t, "[REDACTED]", v.Str())
+			case "dup_regex":
+				assert.NotContains(t, v.Str(), "abc123")
+			case "dup_parent":
+				sec, ok := v.Map().Get("secret")
+				require.True(t, ok)
+				assert.Equal(t, "[REDACTED]", sec.Str())
+			}
+			return true
+		})
+
+		lr.Body().Map().Range(func(k string, v pcommon.Value) bool {
+			require.Equal(t, "dup_body_sec", k)
+			assert.Equal(t, "[REDACTED]", v.Str())
+			return true
+		})
+	})
+
+	t.Run("upsert addition, rename, and nested removal handle duplicate keys", func(t *testing.T) {
+		lr := unmarshalRecord(t, `{
+			"resourceLogs": [{
+				"scopeLogs": [{
+					"logRecords": [{
+						"attributes": [
+							{"key": "match_key", "value": {"stringValue": "wrong"}},
+							{"key": "match_key", "value": {"stringValue": "match"}},
+							{"key": "dup_upsert", "value": {"stringValue": "A"}},
+							{"key": "dup_upsert", "value": {"stringValue": "B"}},
+							{"key": "dup_src", "value": {"stringValue": "REN_1"}},
+							{"key": "dup_src", "value": {"stringValue": "REN_2"}},
+							{"key": "dup_dst", "value": {"stringValue": "OLD_1"}},
+							{"key": "dup_dst", "value": {"stringValue": "OLD_2"}},
+							{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+								{"key": "secret", "value": {"stringValue": "P1_SEC"}}
+							]}}},
+							{"key": "dup_parent", "value": {"kvlistValue": {"values": [
+								{"key": "secret", "value": {"stringValue": "P2_SEC"}}
+							]}}}
+						]
+					}]
+				}]
+			}]
+		}`)
+
+		pol, err := NewPolicyFromProto(&policyv1.LogTransformPolicy{
+			Id: "ops-dups",
+			Matchers: []*policyv1.LogMatcher{
+				{
+					Target: &policyv1.LogFieldSelector{
+						Target: &policyv1.LogFieldSelector_LogAttributePath{
+							LogAttributePath: &policyv1.AttributePath{Segments: []string{"match_key"}},
+						},
+					},
+					Predicate: &policyv1.Predicate{
+						Kind: &policyv1.Predicate_Equality{
+							Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "match"}},
+						},
+					},
+				},
+			},
+			Renamings: []*policyv1.LogRenaming{
+				{
+					Source:        logAttrSelector("dup_src"),
+					Target:        logAttrSelector("dup_dst"),
+					UpsertEnabled: proto.Bool(true),
+				},
+			},
+			Additions: []*policyv1.LogAddition{
+				{
+					Target:        logTargetAttr("dup_upsert"),
+					Source:        &policyv1.LogAddition_Value{Value: strVal("UPSERTED")},
+					UpsertEnabled: proto.Bool(true),
+				},
+			},
+			Removals: removeOps(logAttrSelector("dup_parent", "secret")),
+		})
+		require.NoError(t, err)
+
+		res := pol.TransformLog(googlepolicy.LogContext{Record: lr})
+		assert.Equal(t, googlepolicy.TransformModified, res)
+
+		var upsertVals, srcVals, dstVals []string
+		lr.Attributes().Range(func(k string, v pcommon.Value) bool {
+			switch k {
+			case "dup_upsert":
+				upsertVals = append(upsertVals, v.Str())
+			case "dup_src":
+				srcVals = append(srcVals, v.Str())
+			case "dup_dst":
+				dstVals = append(dstVals, v.Str())
+			case "dup_parent":
+				_, hasSecret := v.Map().Get("secret")
+				assert.False(t, hasSecret)
+			}
+			return true
+		})
+		assert.Equal(t, []string{"UPSERTED"}, upsertVals)
+		assert.Empty(t, srcVals)
+		assert.Equal(t, []string{"REN_2"}, dstVals)
+	})
+}

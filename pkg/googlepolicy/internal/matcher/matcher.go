@@ -178,36 +178,130 @@ func CompilePath(attrPath *policyv1.AttributePath, kind string) ([]PathStep, err
 	return steps, nil
 }
 
-// EvalPath walks the compiled path through an attribute map, descending into
-// nested maps, and returns the leaf value converted to a plain Go value.
-func EvalPath(attrs pcommon.Map, steps []PathStep) (any, bool) {
-	if len(steps) == 0 || attrs == (pcommon.Map{}) {
-		return nil, false
+// getLast returns the last entry in m matching key (last-write-wins), matching
+// how Go maps, protobuf maps, OTel SDK attribute sets, and Cloud Logging /
+// Cloud Monitoring exporters resolve duplicate keys.
+func getLast(m pcommon.Map, key string) (pcommon.Value, bool) {
+	var (
+		foundVal pcommon.Value
+		found    bool
+	)
+	m.Range(func(k string, v pcommon.Value) bool {
+		if k == key {
+			foundVal = v
+			found = true
+		}
+		return true
+	})
+	return foundVal, found
+}
+
+// getLastCount returns the last entry in m matching key and the number of
+// entries with that key.
+func getLastCount(m pcommon.Map, key string) (pcommon.Value, int) {
+	var (
+		foundVal pcommon.Value
+		count    int
+	)
+	m.Range(func(k string, v pcommon.Value) bool {
+		if k == key {
+			foundVal = v
+			count++
+		}
+		return true
+	})
+	return foundVal, count
+}
+
+// deduplicateKeyKeepFirst removes any occurrences of key after the first.
+// Used immediately after Put* or PutEmpty+CopyTo, which update the first entry.
+func deduplicateKeyKeepFirst(m pcommon.Map, key string) {
+	seen := false
+	hasDup := false
+	m.Range(func(k string, _ pcommon.Value) bool {
+		if k == key {
+			if seen {
+				hasDup = true
+				return false
+			}
+			seen = true
+		}
+		return true
+	})
+	if !hasDup {
+		return
 	}
-	val, ok := attrs.Get(steps[0].Key)
+	kept := false
+	m.RemoveIf(func(k string, _ pcommon.Value) bool {
+		if k != key {
+			return false
+		}
+		if !kept {
+			kept = true
+			return false
+		}
+		return true
+	})
+}
+
+// deduplicateKeyKeepLast removes any earlier duplicate occurrences of key in m,
+// retaining only the last occurrence.
+func deduplicateKeyKeepLast(m pcommon.Map, key string) {
+	lastIdx := -1
+	count := 0
+	idx := 0
+	m.Range(func(k string, _ pcommon.Value) bool {
+		if k == key {
+			lastIdx = idx
+			count++
+		}
+		idx++
+		return true
+	})
+	if count <= 1 {
+		return
+	}
+	idx = 0
+	m.RemoveIf(func(k string, _ pcommon.Value) bool {
+		remove := k == key && idx != lastIdx
+		idx++
+		return remove
+	})
+}
+
+// deduplicatePrefixKeepLast removes shadowed earlier duplicate ancestor entries
+// along prefix so only the last-write-wins path survives.
+func deduplicatePrefixKeepLast(attrs pcommon.Map, prefix []PathStep) {
+	curr := attrs
+	for _, step := range prefix {
+		deduplicateKeyKeepLast(curr, step.Key)
+		child, ok := curr.Get(step.Key)
+		if !ok || child.Type() != pcommon.ValueTypeMap {
+			return
+		}
+		curr = child.Map()
+	}
+}
+
+// EvalPath walks the compiled path through an attribute map, descending into
+// nested maps using last-write-wins resolution for duplicate keys, and returns
+// the leaf value converted to a plain Go value.
+func EvalPath(attrs pcommon.Map, steps []PathStep) (any, bool) {
+	val, ok := EvalPathValue(attrs, steps)
 	if !ok {
 		return nil, false
-	}
-	for _, step := range steps[1:] {
-		if val.Type() != pcommon.ValueTypeMap {
-			return nil, false
-		}
-		child, found := val.Map().Get(step.Key)
-		if !found {
-			return nil, false
-		}
-		val = child
 	}
 	return ValueToAny(val), true
 }
 
 // EvalPathValue walks the compiled path through an attribute map, descending into
-// nested maps, and returns the raw pcommon.Value without boxing to any.
+// nested maps using last-write-wins resolution for duplicate keys, and returns
+// the raw pcommon.Value without boxing to any.
 func EvalPathValue(attrs pcommon.Map, steps []PathStep) (pcommon.Value, bool) {
 	if len(steps) == 0 || attrs == (pcommon.Map{}) {
 		return pcommon.Value{}, false
 	}
-	val, ok := attrs.Get(steps[0].Key)
+	val, ok := getLast(attrs, steps[0].Key)
 	if !ok {
 		return pcommon.Value{}, false
 	}
@@ -215,7 +309,7 @@ func EvalPathValue(attrs pcommon.Map, steps []PathStep) (pcommon.Value, bool) {
 		if val.Type() != pcommon.ValueTypeMap {
 			return pcommon.Value{}, false
 		}
-		child, found := val.Map().Get(step.Key)
+		child, found := getLast(val.Map(), step.Key)
 		if !found {
 			return pcommon.Value{}, false
 		}
@@ -224,13 +318,44 @@ func EvalPathValue(attrs pcommon.Map, steps []PathStep) (pcommon.Value, bool) {
 	return val, true
 }
 
+// VisitPathValues invokes fn on every pcommon.Value reachable along steps in
+// attrs (including duplicate keys at leaf or ancestor levels) and returns true
+// if fn returned true for at least one value.
+func VisitPathValues(attrs pcommon.Map, steps []PathStep, fn func(pcommon.Value) bool) bool {
+	if len(steps) == 0 || attrs == (pcommon.Map{}) {
+		return false
+	}
+	key := steps[0].Key
+	var modified bool
+	if len(steps) == 1 {
+		attrs.Range(func(k string, v pcommon.Value) bool {
+			if k == key && fn(v) {
+				modified = true
+			}
+			return true
+		})
+		return modified
+	}
+	rest := steps[1:]
+	attrs.Range(func(k string, v pcommon.Value) bool {
+		if k == key && v.Type() == pcommon.ValueTypeMap {
+			if VisitPathValues(v.Map(), rest, fn) {
+				modified = true
+			}
+		}
+		return true
+	})
+	return modified
+}
+
 // PathExists reports whether the path exists in attrs (either as an existing leaf
-// or as an existing intermediate non-map that obstructs path creation).
+// or as an existing intermediate non-map that obstructs path creation), using
+// last-write-wins resolution for duplicate keys.
 func PathExists(attrs pcommon.Map, steps []PathStep) bool {
 	if len(steps) == 0 || attrs == (pcommon.Map{}) {
 		return false
 	}
-	val, ok := attrs.Get(steps[0].Key)
+	val, ok := getLast(attrs, steps[0].Key)
 	if !ok {
 		return false
 	}
@@ -238,7 +363,7 @@ func PathExists(attrs pcommon.Map, steps []PathStep) bool {
 		if val.Type() != pcommon.ValueTypeMap {
 			return true
 		}
-		child, found := val.Map().Get(step.Key)
+		child, found := getLast(val.Map(), step.Key)
 		if !found {
 			return false
 		}
@@ -254,6 +379,8 @@ func PathExists(attrs pcommon.Map, steps []PathStep) bool {
 // intermediate segment is not a map, the closure leaves the map unmodified and
 // returns false regardless of upsert. When upsert is false and the leaf key
 // already exists, the closure leaves the map unmodified and returns false.
+// When mutating a path with duplicate keys, trailing duplicates of the written
+// leaf key and shadowed earlier duplicate ancestor maps are pruned.
 func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *policyv1.Value, upsert bool) (func(pcommon.Map) bool, error) {
 	steps, err := CompilePath(attrPath, kind)
 	if err != nil {
@@ -276,6 +403,9 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 				}
 			}
 			putLeaf(attrs, leafKey)
+			if upsert {
+				deduplicateKeyKeepFirst(attrs, leafKey)
+			}
 			return true
 		}, nil
 	}
@@ -285,7 +415,7 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 		if attrs == (pcommon.Map{}) {
 			return false
 		}
-		parent, ok := resolveParentMap(attrs, prefix)
+		parent, hadDup, ok := resolveParentMap(attrs, prefix)
 		if !ok {
 			return false
 		}
@@ -295,6 +425,12 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 			}
 		}
 		putLeaf(parent, leafKey)
+		if upsert {
+			deduplicateKeyKeepFirst(parent, leafKey)
+		}
+		if hadDup {
+			deduplicatePrefixKeepLast(attrs, prefix)
+		}
 		return true
 	}, nil
 }
@@ -306,6 +442,9 @@ func CompilePathSetter(attrPath *policyv1.AttributePath, kind string, val *polic
 // returns false regardless of upsert. When upsert is false and the target
 // already exists (as a leaf or intermediate non-map), the returned closure
 // leaves the map unmodified and returns false.
+// When mutating a path with duplicate keys, trailing duplicates of the written
+// leaf key and shadowed earlier duplicate ancestor maps are pruned after
+// copying srcVal.
 func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upsert bool) (func(pcommon.Map, pcommon.Value) bool, error) {
 	steps, err := CompilePath(attrPath, kind)
 	if err != nil {
@@ -325,6 +464,9 @@ func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upser
 			}
 			dest := attrs.PutEmpty(leafKey)
 			srcVal.CopyTo(dest)
+			if upsert {
+				deduplicateKeyKeepFirst(attrs, leafKey)
+			}
 			return true
 		}, nil
 	}
@@ -337,7 +479,7 @@ func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upser
 		if !upsert && PathExists(attrs, steps) {
 			return false
 		}
-		parent, ok := resolveParentMap(attrs, prefix)
+		parent, hadDup, ok := resolveParentMap(attrs, prefix)
 		if !ok {
 			return false
 		}
@@ -348,30 +490,42 @@ func CompilePathValueSetter(attrPath *policyv1.AttributePath, kind string, upser
 		}
 		dest := parent.PutEmpty(leafKey)
 		srcVal.CopyTo(dest)
+		if upsert {
+			deduplicateKeyKeepFirst(parent, leafKey)
+		}
+		if hadDup {
+			deduplicatePrefixKeepLast(attrs, prefix)
+		}
 		return true
 	}, nil
 }
 
-// resolveParentMap walks prefix segments in attrs, creating missing
-// intermediate maps on the fly. If any existing intermediate segment is not a
-// map, it returns (pcommon.Map{}, false) without modifying attrs. Because an
-// existing key (intermediate or leaf) can only be reached if every ancestor map
-// in prefix already existed, single-pass map creation never leaves behind
-// partial intermediate maps when returning false.
-func resolveParentMap(attrs pcommon.Map, prefix []PathStep) (pcommon.Map, bool) {
+// resolveParentMap walks prefix segments in attrs using last-write-wins
+// resolution for duplicate keys, creating missing intermediate maps on the fly.
+// If any existing intermediate segment is not a map, it returns
+// (pcommon.Map{}, false, false) without modifying attrs. Because an existing
+// key (intermediate or leaf) can only be reached if every ancestor map in
+// prefix already existed, single-pass map creation never leaves behind partial
+// intermediate maps when returning false. hadDup reports whether any existing
+// prefix segment had duplicate keys.
+func resolveParentMap(attrs pcommon.Map, prefix []PathStep) (pcommon.Map, bool, bool) {
 	curr := attrs
+	hadDup := false
 	for _, step := range prefix {
-		child, exists := curr.Get(step.Key)
-		if !exists {
+		child, count := getLastCount(curr, step.Key)
+		if count == 0 {
 			curr = curr.PutEmptyMap(step.Key)
 			continue
 		}
+		if count > 1 {
+			hadDup = true
+		}
 		if child.Type() != pcommon.ValueTypeMap {
-			return pcommon.Map{}, false
+			return pcommon.Map{}, false, false
 		}
 		curr = child.Map()
 	}
-	return curr, true
+	return curr, hadDup, true
 }
 
 func compileMapValuePutter(val *policyv1.Value) (func(pcommon.Map, string), error) {
@@ -435,45 +589,59 @@ func CompileValueSetter(val *policyv1.Value) (func(pcommon.Value), error) {
 
 // CompilePathRemover pre-compiles an AttributePath into a closure that deletes
 // the target key from a pcommon.Map without creating intermediate maps.
-// It removes all occurrences of the target key (handling duplicate keys) and
-// returns true iff the target key existed and was removed.
+// It removes all occurrences of the target key (handling duplicate keys at both
+// the leaf and any intermediate ancestor maps) and returns true iff at least
+// one occurrence of the target key existed and was removed.
 func CompilePathRemover(attrPath *policyv1.AttributePath, kind string) (func(pcommon.Map) bool, error) {
 	steps, err := CompilePath(attrPath, kind)
 	if err != nil {
 		return nil, err
 	}
-	prefix, leafKey := steps[:len(steps)-1], steps[len(steps)-1].Key
+	leafKey := steps[len(steps)-1].Key
 	isLeaf := func(k string, _ pcommon.Value) bool { return k == leafKey }
+	if len(steps) == 1 {
+		return func(attrs pcommon.Map) bool {
+			if attrs == (pcommon.Map{}) {
+				return false
+			}
+			if _, exists := attrs.Get(leafKey); !exists {
+				return false
+			}
+			attrs.RemoveIf(isLeaf)
+			return true
+		}, nil
+	}
+	prefix := steps[:len(steps)-1]
 	return func(attrs pcommon.Map) bool {
-		parent, ok := findExistingParentMap(attrs, prefix)
-		if !ok {
-			return false
-		}
-		if _, exists := parent.Get(leafKey); !exists {
-			return false
-		}
-		parent.RemoveIf(isLeaf)
-		return true
+		return removePath(attrs, prefix, leafKey, isLeaf)
 	}, nil
 }
 
-// findExistingParentMap walks attrs along the provided path prefix without
-// mutating or creating intermediate maps. It returns the leaf's parent map and
-// true if all prefix steps exist and resolve to maps, or (pcommon.Map{}, false)
-// if any ancestor is missing or not a map.
-func findExistingParentMap(attrs pcommon.Map, prefix []PathStep) (pcommon.Map, bool) {
-	if attrs == (pcommon.Map{}) {
-		return pcommon.Map{}, false
+// removePath recursively removes all occurrences of leafKey under every map
+// matching prefix, returning true if at least one leaf entry was removed.
+func removePath(curr pcommon.Map, prefix []PathStep, leafKey string, isLeaf func(string, pcommon.Value) bool) bool {
+	if curr == (pcommon.Map{}) {
+		return false
 	}
-	curr := attrs
-	for _, step := range prefix {
-		child, exists := curr.Get(step.Key)
-		if !exists || child.Type() != pcommon.ValueTypeMap {
-			return pcommon.Map{}, false
+	if len(prefix) == 0 {
+		if _, exists := curr.Get(leafKey); !exists {
+			return false
 		}
-		curr = child.Map()
+		curr.RemoveIf(isLeaf)
+		return true
 	}
-	return curr, true
+	key := prefix[0].Key
+	rest := prefix[1:]
+	var removed bool
+	curr.Range(func(k string, v pcommon.Value) bool {
+		if k == key && v.Type() == pcommon.ValueTypeMap {
+			if removePath(v.Map(), rest, leafKey, isLeaf) {
+				removed = true
+			}
+		}
+		return true
+	})
+	return removed
 }
 
 // ValueToAny converts a pcommon.Value into the representation that predicates

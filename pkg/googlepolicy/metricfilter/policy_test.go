@@ -1728,3 +1728,93 @@ func TestDriverRoutesItsProto(t *testing.T) {
 	require.True(t, ok, "no policy type is registered for %s, so metric filter policies cannot be routed", protoName)
 	assert.Equal(t, PolicyType, got)
 }
+
+func TestFilterMetric_DuplicateOTLPKeys(t *testing.T) {
+	unmarshalMetric := func(t *testing.T, rawJSON string) googlepolicy.MetricContext {
+		t.Helper()
+		var u pmetric.JSONUnmarshaler
+		md, err := u.UnmarshalMetrics([]byte(rawJSON))
+		require.NoError(t, err)
+		rm := md.ResourceMetrics().At(0)
+		sm := rm.ScopeMetrics().At(0)
+		return metricContext(sm.Metrics().At(0), sm, rm)
+	}
+
+	dropDP, err := NewPolicyFromProto(&policyv1.MetricFilterPolicy{
+		Id:     "drop-dp",
+		Action: policyv1.Action_ACTION_DROP.Enum(),
+		Matchers: []*policyv1.MetricMatcher{{
+			Target: &policyv1.MetricFieldSelector{
+				Target: &policyv1.MetricFieldSelector_DataPointAttributePath{
+					DataPointAttributePath: &policyv1.AttributePath{Segments: []string{"dup_dp"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "drop_val"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	dropKV, err := NewPolicyFromProto(&policyv1.MetricFilterPolicy{
+		Id:     "drop-kv",
+		Action: policyv1.Action_ACTION_DROP.Enum(),
+		Matchers: []*policyv1.MetricMatcher{{
+			Target: &policyv1.MetricFieldSelector{
+				Target: &policyv1.MetricFieldSelector_DataPointAttributePath{
+					DataPointAttributePath: &policyv1.AttributePath{Segments: []string{"dup_kv", "inner"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "drop_val"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	dropRes, err := NewPolicyFromProto(&policyv1.MetricFilterPolicy{
+		Id:     "drop-res",
+		Action: policyv1.Action_ACTION_DROP.Enum(),
+		Matchers: []*policyv1.MetricMatcher{{
+			Target: &policyv1.MetricFieldSelector{
+				Target: &policyv1.MetricFieldSelector_ResourceAttributePath{
+					ResourceAttributePath: &policyv1.AttributePath{Segments: []string{"service.name"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+				Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "evil-svc"}},
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	safeThenDrop := unmarshalMetric(t, `{"resourceMetrics":[{"resource":{"attributes":[
+		{"key":"service.name","value":{"stringValue":"safe-svc"}},
+		{"key":"service.name","value":{"stringValue":"evil-svc"}}
+	]},"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[{"asDouble":1,"attributes":[
+		{"key":"dup_dp","value":{"stringValue":"safe_val"}},
+		{"key":"dup_dp","value":{"stringValue":"drop_val"}},
+		{"key":"dup_kv","value":{"kvlistValue":{"values":[
+			{"key":"inner","value":{"stringValue":"safe_val"}},
+			{"key":"inner","value":{"stringValue":"drop_val"}}
+		]}}}
+	]}]}}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterDrop, dropDP.FilterMetric(safeThenDrop))
+	assert.Equal(t, googlepolicy.FilterDrop, dropKV.FilterMetric(safeThenDrop))
+	assert.Equal(t, googlepolicy.FilterDrop, dropRes.FilterMetric(safeThenDrop))
+
+	dropThenSafe := unmarshalMetric(t, `{"resourceMetrics":[{"resource":{"attributes":[
+		{"key":"service.name","value":{"stringValue":"evil-svc"}},
+		{"key":"service.name","value":{"stringValue":"safe-svc"}}
+	]},"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[{"asDouble":1,"attributes":[
+		{"key":"dup_dp","value":{"stringValue":"drop_val"}},
+		{"key":"dup_dp","value":{"stringValue":"safe_val"}},
+		{"key":"dup_kv","value":{"kvlistValue":{"values":[
+			{"key":"inner","value":{"stringValue":"drop_val"}},
+			{"key":"inner","value":{"stringValue":"safe_val"}}
+		]}}}
+	]}]}}]}]}]}`)
+	assert.Equal(t, googlepolicy.FilterNoMatch, dropDP.FilterMetric(dropThenSafe))
+	assert.Equal(t, googlepolicy.FilterNoMatch, dropKV.FilterMetric(dropThenSafe))
+	assert.Equal(t, googlepolicy.FilterNoMatch, dropRes.FilterMetric(dropThenSafe))
+}

@@ -193,7 +193,7 @@ func TestGCPDestinationPolicy_Evaluate_QueueBatchConfig(t *testing.T) {
 func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 	t.Run("falls back to context PROJECT_ID when policy ProjectID is empty", func(t *testing.T) {
 		policy := &GCPDestinationPolicy{Name: "default_gcp_destination"}
-		ctx := context.WithValue(context.Background(), contextKeyProjectID, "ctx-project")
+		ctx := context.WithValue(context.Background(), googlepolicy.ContextKeyProjectID, "ctx-project")
 
 		conf, err := policy.Evaluate(ctx)
 		require.NoError(t, err)
@@ -208,7 +208,7 @@ func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 			Name:      "default_gcp_destination",
 			ProjectID: "explicit-project",
 		}
-		ctx := context.WithValue(context.Background(), contextKeyProjectID, "ctx-project")
+		ctx := context.WithValue(context.Background(), googlepolicy.ContextKeyProjectID, "ctx-project")
 
 		conf, err := policy.Evaluate(ctx)
 		require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
 
-		ctxEmpty := context.WithValue(context.Background(), contextKeyProjectID, "")
+		ctxEmpty := context.WithValue(context.Background(), googlepolicy.ContextKeyProjectID, "")
 		conf, err = policy.Evaluate(ctxEmpty)
 		require.NoError(t, err)
 		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
@@ -283,6 +283,6 @@ func TestGCPDestinationPolicy_Evaluate_GoogleClientAuthStartsOffGCP(t *testing.T
 	require.ErrorContains(t, err, "no project set in config or found with application default credentials")
 
 	// With PROJECT_ID in context, googleclientauth starts cleanly without GOOGLE_CLOUD_PROJECT.
-	ctx := context.WithValue(context.Background(), contextKeyProjectID, "off-gcp-project")
+	ctx := context.WithValue(context.Background(), googlepolicy.ContextKeyProjectID, "off-gcp-project")
 	require.NoError(t, startAuth(t, ctx))
 }

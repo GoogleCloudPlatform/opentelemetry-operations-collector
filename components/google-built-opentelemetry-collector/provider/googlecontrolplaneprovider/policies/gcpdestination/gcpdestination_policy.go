@@ -39,8 +39,6 @@ func init() {
 
 const PolicyType = "gcp_destination"
 
-const contextKeyProjectID = "PROJECT_ID"
-
 type GCPDestinationPolicy struct {
 	Name           string `mapstructure:"name"`
 	ProjectID      string `mapstructure:"project_id"`
@@ -76,7 +74,7 @@ func (p *GCPDestinationPolicy) Evaluate(ctx context.Context) (*confmap.Conf, err
 	// without GOOGLE_CLOUD_PROJECT (for example with WIF credentials).
 	projectID := p.ProjectID
 	if projectID == "" && ctx != nil {
-		if v, ok := ctx.Value(contextKeyProjectID).(string); ok && v != "" {
+		if v, ok := ctx.Value(googlepolicy.ContextKeyProjectID).(string); ok && v != "" {
 			projectID = v
 		}
 	}

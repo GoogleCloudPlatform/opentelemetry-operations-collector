@@ -16,13 +16,19 @@ package gcpdestination
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
+	"go.opentelemetry.io/collector/extension/extensiontest"
 	"go.opentelemetry.io/collector/processor/queuebatchprocessor"
 )
 
@@ -182,4 +188,101 @@ func TestGCPDestinationPolicy_Evaluate_QueueBatchConfig(t *testing.T) {
 	require.Len(t, preTraceIDs, 2)
 	assert.Equal(t, "queue_batch/default_gcp_destination_batch_traces", preTraceIDs[0].String())
 	assert.Equal(t, "queue_batch/default_gcp_destination_split_traces", preTraceIDs[1].String())
+}
+
+func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
+	t.Run("falls back to context PROJECT_ID when policy ProjectID is empty", func(t *testing.T) {
+		policy := &GCPDestinationPolicy{Name: "default_gcp_destination"}
+		ctx := context.WithValue(context.Background(), contextKeyProjectID, "ctx-project")
+
+		conf, err := policy.Evaluate(ctx)
+		require.NoError(t, err)
+
+		assert.Equal(t, "ctx-project", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+		// Evaluate must not mutate the shared policy struct.
+		assert.Empty(t, policy.ProjectID)
+	})
+
+	t.Run("explicit policy ProjectID takes precedence over context", func(t *testing.T) {
+		policy := &GCPDestinationPolicy{
+			Name:      "default_gcp_destination",
+			ProjectID: "explicit-project",
+		}
+		ctx := context.WithValue(context.Background(), contextKeyProjectID, "ctx-project")
+
+		conf, err := policy.Evaluate(ctx)
+		require.NoError(t, err)
+
+		assert.Equal(t, "explicit-project", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+	})
+
+	t.Run("remains empty when neither policy nor context sets ProjectID", func(t *testing.T) {
+		policy := &GCPDestinationPolicy{Name: "default_gcp_destination"}
+
+		conf, err := policy.Evaluate(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+
+		ctxEmpty := context.WithValue(context.Background(), contextKeyProjectID, "")
+		conf, err = policy.Evaluate(ctxEmpty)
+		require.NoError(t, err)
+		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+	})
+}
+
+func TestGCPDestinationPolicy_Evaluate_GoogleClientAuthStartsOffGCP(t *testing.T) {
+	tmpDir := t.TempDir()
+	tokenPath := filepath.Join(tmpDir, "token.txt")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("dummy-oidc-jwt-token\n"), 0o600))
+
+	wifConfig, err := json.Marshal(map[string]any{
+		"universe_domain":    "googleapis.com",
+		"type":               "external_account",
+		"audience":           "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
+		"subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+		"token_url":          "https://sts.googleapis.com/v1/token",
+		"credential_source": map[string]any{
+			"file":   tokenPath,
+			"format": map[string]any{"type": "text"},
+		},
+	})
+	require.NoError(t, err)
+	wifPath := filepath.Join(tmpDir, "wif.json")
+	require.NoError(t, os.WriteFile(wifPath, wifConfig, 0o600))
+
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", wifPath)
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+
+	startAuth := func(t *testing.T, ctx context.Context) error {
+		t.Helper()
+		policy := &GCPDestinationPolicy{Name: "default_gcp_destination"}
+		conf, evalErr := policy.Evaluate(ctx)
+		require.NoError(t, evalErr)
+
+		sub, subErr := conf.Sub("extensions::googleclientauth/default_gcp_destination")
+		require.NoError(t, subErr)
+
+		factory := googleclientauthextension.NewFactory()
+		cfg := factory.CreateDefaultConfig()
+		require.NoError(t, sub.Unmarshal(cfg))
+
+		ext, createErr := factory.Create(context.Background(), extensiontest.NewNopSettings(factory.Type()), cfg)
+		require.NoError(t, createErr)
+		startErr := ext.Start(context.Background(), componenttest.NewNopHost())
+		if startErr == nil {
+			t.Cleanup(func() {
+				assert.NoError(t, ext.Shutdown(context.Background()))
+			})
+		}
+		return startErr
+	}
+
+	// Without PROJECT_ID in context, off-GCP external_account startup fails.
+	err = startAuth(t, context.Background())
+	require.ErrorContains(t, err, "no project set in config or found with application default credentials")
+
+	// With PROJECT_ID in context, googleclientauth starts cleanly without GOOGLE_CLOUD_PROJECT.
+	ctx := context.WithValue(context.Background(), contextKeyProjectID, "off-gcp-project")
+	require.NoError(t, startAuth(t, ctx))
 }

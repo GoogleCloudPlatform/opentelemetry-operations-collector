@@ -27,7 +27,7 @@ func TestPathGuardrail_ValidateIncludePattern(t *testing.T) {
 		assert.ErrorIs(t, validateIncludePattern("\t\n"), ErrEmptyIncludePattern)
 	})
 
-	t.Run("rejects character classes, brace alternation, and non-Windows-drive backslashes", func(t *testing.T) {
+	t.Run("rejects character classes, brace alternation, leading //, and non-Windows-drive backslashes", func(t *testing.T) {
 		invalidGlobs := []string{
 			"[",
 			"]",
@@ -35,6 +35,13 @@ func TestPathGuardrail_ValidateIncludePattern(t *testing.T) {
 			"{",
 			"}",
 			`\`,
+			"//",
+			"//var/log/*.log",
+			"///var/log/*.log",
+			"//server/share/logs/*.log",
+			"//127.0.0.1/tbbshare/*.log",
+			"//?/UNC/server/share/logs/*.log",
+			"//./pipe/logs",
 			"/var/log/[a-z]*.log",
 			"/var/log/[a-z",
 			"/var/log/unopened].log",
@@ -45,7 +52,11 @@ func TestPathGuardrail_ValidateIncludePattern(t *testing.T) {
 			`/var/log/app\[1\].log`,
 			`/var/log/sub\*.log`,
 			`/var/log/trailing\`,
+			`\/server/share/logs/*.log`,
+			`/\server/share/logs/*.log`,
 			`\\server\share\logs\*.log`,
+			`\\?\UNC\server\share\logs\*.log`,
+			`\\.\pipe\logs`,
 			`%ProgramData%\logs\*.log`,
 			`1:\ProgramData\logs\*.log`,
 			`C:relative\logs\*.log`,
@@ -65,6 +76,7 @@ func TestPathGuardrail_ValidateIncludePattern(t *testing.T) {
 			"*",
 			"C:",
 			"/var/log/*.log",
+			"/var/log//app.log",
 			"/var/log/**/*.log",
 			"/var/log/app_?.log",
 			"/var/log/app..log",

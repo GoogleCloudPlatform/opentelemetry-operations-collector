@@ -36,12 +36,24 @@ const (
 )
 
 // Enables raw TCP log collection, framing messages on newline (`\n`) and
-// preserving each raw line untouched in `LogRecord.body` without format
-// parsing. Content parsing (such as RFC 3164/5424 syslog, CEF, LEEF, JSON, or
-// key-value extraction) is handled downstream by parse policies or server-side
-// parsers.
+// preserving each raw line in `LogRecord.body` without format parsing. Content
+// parsing (such as RFC 3164/5424 syslog, CEF, LEEF, JSON, or key-value
+// extraction) is handled downstream by parse policies or server-side parsers.
 //
-// Policies are declarative, atomic, and transport-agnostic.
+// Emitted LogRecord Contract:
+//   - `LogRecord.body` is a UTF-8 string containing the raw line without its
+//     terminating `\n` (and without a single immediately preceding `\r` for CRLF
+//     senders). Leading and trailing spaces are preserved; ill-formed UTF-8 byte
+//     sequences are replaced with the Unicode replacement character (`U+FFFD`).
+//   - `LogRecord.observed_time_unix_nano` is set to the collector receipt time.
+//     `LogRecord.time_unix_nano`, `LogRecord.severity_number`, and
+//     `LogRecord.severity_text` are left unset (`0` / `""`).
+//   - Source network attributes attached to `LogRecord.attributes` (without
+//     performing reverse DNS lookups so downstream filter, transform, and parse
+//     policies can match records by listen port or peer IP without DNS latency):
+//     `network.transport` (`"tcp"`), `network.local.address` (string),
+//     `network.local.port` (int), `network.peer.address` (string), and
+//     `network.peer.port` (int).
 //
 // Valid Policies:
 //   - `id` is a non-empty, non-whitespace string identifying the policy within
@@ -73,16 +85,15 @@ const (
 // Evaluation, Deduplication & Security Guardrails:
 //   - Default Disposition: Raw TCP log collection is disabled unless at least one
 //     valid TcpLogSourcePolicy is configured.
-//   - Order-Independent Deduplication: Multiple valid TcpLogSourcePolicy
-//     instances merge via the set union of canonical `listen_address` values
+//   - Order-Independent Deduplication & Wildcard Subsumption: Multiple valid
+//     TcpLogSourcePolicy instances (after rejecting individually unbindable
+//     policies) merge via the set union of canonical `listen_address` values
 //     (normalizing IPv6 formatting and unmapping IPv4-mapped IPv6 literals such
 //     as `[::ffff:127.0.0.1]:1514` to `127.0.0.1:1514`), opening one shared TCP
-//     listener per unique address.
-//   - Source Metadata: Attaches OpenTelemetry semantic-convention network
-//     attributes (`network.transport`, `network.local.address`, `server.port`,
-//     `network.peer.address`, and `client.port`) without performing reverse DNS
-//     lookups so downstream filter, transform, and parse policies can match
-//     records by listen port or peer IP without DNS lookup latency.
+//     listener per unique address. Overlapping addresses on the same port merge
+//     into the subsuming wildcard (`0.0.0.0:P` subsumes specific IPv4 addresses
+//     on port `P`; `[::]:P` subsumes specific IPv6 addresses and, on dual-stack
+//     hosts, IPv4 addresses on port `P`).
 //   - Plaintext & Network Isolation: Listeners run plaintext with no TLS or
 //     client authentication. Prefer loopback (`127.0.0.1` / `[::1]`) for local
 //     forwarding, or restrict network/wildcard (`0.0.0.0` / `[::]`) ingress with
@@ -91,9 +102,10 @@ const (
 //     port such as `514` is required on Linux, grant `CAP_NET_BIND_SERVICE`
 //     while staying non-root.
 //   - Resource Bounds: Listeners enforce bounded concurrent connections and a
-//     default maximum line size of `1 MiB` (`1048576` bytes), relying on OS TCP
+//     maximum line size of `1 MiB` (`1048576` bytes), relying on OS TCP
 //     keepalives rather than an aggressive idle timeout so quiet persistent
-//     streams remain open.
+//     streams remain open. Lines exceeding `1 MiB` are dropped and the offending
+//     TCP connection is closed.
 type TcpLogSourcePolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Unique identifier for the policy within its configuration scope. Required;

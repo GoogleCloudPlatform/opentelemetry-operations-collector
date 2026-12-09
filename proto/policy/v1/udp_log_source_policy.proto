@@ -19,12 +19,26 @@ package google.telemetry.policy.v1;
 option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1;policyv1";
 
 // Enables raw UDP log collection, treating each UDP datagram (up to 64 KiB) as
-// a single log record and preserving the raw payload untouched in
-// `LogRecord.body` without format parsing. Content parsing (such as RFC
-// 3164/5424 syslog, CEF, LEEF, JSON, or key-value extraction) is handled
-// downstream by parse policies or server-side parsers.
+// a single log record and preserving the raw payload in `LogRecord.body`
+// without format parsing. Content parsing (such as RFC 3164/5424 syslog, CEF,
+// LEEF, JSON, or key-value extraction) is handled downstream by parse policies
+// or server-side parsers.
 //
-// Policies are declarative, atomic, and transport-agnostic.
+// Emitted LogRecord Contract:
+// - `LogRecord.body` is a UTF-8 string containing the raw datagram payload with
+//   trailing ASCII control characters (`< 0x20`, including `\r`, `\n`, `\t`,
+//   and `\0`) stripped and leading/trailing spaces preserved. Ill-formed UTF-8
+//   byte sequences are replaced with the Unicode replacement character
+//   (`U+FFFD`).
+// - `LogRecord.observed_time_unix_nano` is set to the collector receipt time.
+//   `LogRecord.time_unix_nano`, `LogRecord.severity_number`, and
+//   `LogRecord.severity_text` are left unset (`0` / `""`).
+// - Source network attributes attached to `LogRecord.attributes` (without
+//   performing reverse DNS lookups so downstream filter, transform, and parse
+//   policies can match records by listen port or peer IP without DNS latency):
+//   `network.transport` (`"udp"`), `network.local.address` (string),
+//   `network.local.port` (int), `network.peer.address` (string), and
+//   `network.peer.port` (int).
 //
 // Valid Policies:
 // - `id` is a non-empty, non-whitespace string identifying the policy within
@@ -56,16 +70,15 @@ option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-col
 // Evaluation, Deduplication & Security Guardrails:
 // - Default Disposition: Raw UDP log collection is disabled unless at least one
 //   valid UdpLogSourcePolicy is configured.
-// - Order-Independent Deduplication: Multiple valid UdpLogSourcePolicy
-//   instances merge via the set union of canonical `listen_address` values
+// - Order-Independent Deduplication & Wildcard Subsumption: Multiple valid
+//   UdpLogSourcePolicy instances (after rejecting individually unbindable
+//   policies) merge via the set union of canonical `listen_address` values
 //   (normalizing IPv6 formatting and unmapping IPv4-mapped IPv6 literals such
 //   as `[::ffff:127.0.0.1]:1514` to `127.0.0.1:1514`), opening one shared UDP
-//   listener per unique address.
-// - Source Metadata: Attaches OpenTelemetry semantic-convention network
-//   attributes (`network.transport`, `network.local.address`, `server.port`,
-//   `network.peer.address`, and `client.port`) without performing reverse DNS
-//   lookups so downstream filter, transform, and parse policies can match
-//   records by listen port or peer IP without DNS lookup latency.
+//   listener per unique address. Overlapping addresses on the same port merge
+//   into the subsuming wildcard (`0.0.0.0:P` subsumes specific IPv4 addresses
+//   on port `P`; `[::]:P` subsumes specific IPv6 addresses and, on dual-stack
+//   hosts, IPv4 addresses on port `P`).
 // - Plaintext & Network Isolation: UDP is connectionless and plaintext with no
 //   authentication, so any reachable sender can spoof source IPs. Prefer
 //   loopback (`127.0.0.1` / `[::1]`) for local forwarding, or restrict

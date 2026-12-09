@@ -107,22 +107,53 @@ func TestPolicyValidation_IntraPolicyDeduplication(t *testing.T) {
 		}, sub.ToStringMap()["include"])
 	})
 
-	t.Run("deduplicates case-insensitive and separator-mixed windows paths", func(t *testing.T) {
+	t.Run("deduplicates case-insensitive and separator-mixed windows paths preserving first-seen casing", func(t *testing.T) {
 		pb := &policyv1.FileLogSourcePolicy{
 			Id: "dedupe-windows",
 			IncludedPaths: []string{
 				`C:\ProgramData\MyApp\logs\app.log`,
 				`c:\programdata\myapp\logs\app.log`,
 				`C:/ProgramData/MyApp/logs/app.log`,
-				`C:\inetpub\logs\app.log`,
-				`C:/inetpub/logs/app.log`,
+				`C:\inetpub\logs\LogFiles\app.log`,
+				`C:/inetpub/logs/logfiles/app.log`,
 			},
 		}
 		policy, err := NewPolicyFromProto(pb)
 		require.NoError(t, err)
 		assert.Equal(t, []string{
-			"C:/programdata/myapp/logs/app.log",
-			"C:/inetpub/logs/app.log",
+			"C:/ProgramData/MyApp/logs/app.log",
+			"C:/inetpub/logs/LogFiles/app.log",
+		}, policy.IncludedPaths())
+	})
+
+	t.Run("deduplicates windows paths preserving lowercase first-seen casing", func(t *testing.T) {
+		pb := &policyv1.FileLogSourcePolicy{
+			Id: "dedupe-windows-lower-first",
+			IncludedPaths: []string{
+				`c:\programdata\myapp\logs\app.log`,
+				`C:\ProgramData\MyApp\logs\app.log`,
+			},
+		}
+		policy, err := NewPolicyFromProto(pb)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"c:/programdata/myapp/logs/app.log",
+		}, policy.IncludedPaths())
+	})
+
+	t.Run("does not deduplicate linux paths that differ only in case", func(t *testing.T) {
+		pb := &policyv1.FileLogSourcePolicy{
+			Id: "case-sensitive-linux",
+			IncludedPaths: []string{
+				"/var/log/App.log",
+				"/var/log/app.log",
+			},
+		}
+		policy, err := NewPolicyFromProto(pb)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"/var/log/App.log",
+			"/var/log/app.log",
 		}, policy.IncludedPaths())
 	})
 }
@@ -307,7 +338,8 @@ func TestPolicy_Evaluate_WindowsNormalization(t *testing.T) {
 		Id: "win-logs",
 		IncludedPaths: []string{
 			`C:\ProgramData\MyApp\logs\*.log`,
-			`C:\inetpub\logs\*.log`,
+			`C:\Program Files\MyApp\ExactCamel.txt`,
+			`C:\inetpub\logs\LogFiles\W3SVC1\*.log`,
 		},
 	}
 	policy, err := NewPolicyFromProto(pb)
@@ -322,8 +354,9 @@ func TestPolicy_Evaluate_WindowsNormalization(t *testing.T) {
 	cfgMap := sub.ToStringMap()
 
 	assert.Equal(t, []string{
-		`C:/programdata/myapp/logs/*.log`,
-		`C:/inetpub/logs/*.log`,
+		`C:/ProgramData/MyApp/logs/*.log`,
+		`C:/Program Files/MyApp/ExactCamel.txt`,
+		`C:/inetpub/logs/LogFiles/W3SVC1/*.log`,
 	}, cfgMap["include"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), cfgMap["storage"])
 }
@@ -432,14 +465,39 @@ func TestMerge_MultiplePolicies_WindowsCaseInsensitiveDeduplication(t *testing.T
 	require.NoError(t, err)
 	require.NotNil(t, merged)
 	assert.Len(t, merged.IncludedPaths(), 1)
-	assert.Equal(t, `C:/programdata/app/logs/app.log`, merged.IncludedPaths()[0])
+	assert.Equal(t, `C:/ProgramData/App/logs/app.log`, merged.IncludedPaths()[0])
 
 	conf, err := merged.Evaluate(context.Background())
 	require.NoError(t, err)
 	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
 	require.NoError(t, err)
-	assert.Equal(t, []string{`C:/programdata/app/logs/app.log`}, sub.ToStringMap()["include"])
+	assert.Equal(t, []string{`C:/ProgramData/App/logs/app.log`}, sub.ToStringMap()["include"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), sub.ToStringMap()["storage"])
+
+	// Reversing policy order preserves the first-seen casing from p2.
+	reversed, err := Merge(p2, p1)
+	require.NoError(t, err)
+	require.NotNil(t, reversed)
+	assert.Equal(t, []string{`c:/programdata/app/logs/app.log`}, reversed.IncludedPaths())
+
+	// Consolidate preserves receiver casing first even when self is omitted from the slice.
+	consolidated, err := p1.Consolidate([]googlepolicy.SourcePolicy{p2})
+	require.NoError(t, err)
+	require.NotNil(t, consolidated)
+	assert.Equal(t, []string{`C:/ProgramData/App/logs/app.log`}, consolidated.(interface{ IncludedPaths() []string }).IncludedPaths())
+
+	// Distinct mixed-case Windows paths across policies preserve casing and stay sorted.
+	p3, err := NewPolicyFromProto(&policyv1.FileLogSourcePolicy{
+		Id:            "win-3",
+		IncludedPaths: []string{`C:\inetpub\logs\LogFiles\W3SVC1\*.log`},
+	})
+	require.NoError(t, err)
+	mergedMulti, err := Merge(p3, p1)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`C:/ProgramData/App/logs/app.log`,
+		`C:/inetpub/logs/LogFiles/W3SVC1/*.log`,
+	}, mergedMulti.IncludedPaths())
 }
 
 func TestMerge_FailsFastOnInvalidPolicy(t *testing.T) {
@@ -621,6 +679,22 @@ func TestDriver_WireProtoAndMapLoading(t *testing.T) {
 	})
 	require.ErrorIs(t, err, googlepolicy.ErrDuplicatePolicyID)
 	assert.Empty(t, psConflict.Policies)
+
+	// 4. Duplicate policy IDs with separator-only Windows differences deduplicate,
+	// while casing differences conflict because emitted log.file.path casing differs.
+	psWinSepDup, err := googlepolicy.MakePolicySetFromProtos("test-policy-set", "rev-win-sep-dup", []proto.Message{
+		&policyv1.FileLogSourcePolicy{Id: "win-dup", IncludedPaths: []string{`C:\ProgramData\App\*.log`}},
+		&policyv1.FileLogSourcePolicy{Id: "win-dup", IncludedPaths: []string{`C:/ProgramData/App/*.log`}},
+	})
+	require.NoError(t, err)
+	assert.Len(t, psWinSepDup.Policies, 1)
+
+	psWinCaseConflict, err := googlepolicy.MakePolicySetFromProtos("test-policy-set", "rev-win-case-conflict", []proto.Message{
+		&policyv1.FileLogSourcePolicy{Id: "win-dup", IncludedPaths: []string{`C:\ProgramData\App\*.log`}},
+		&policyv1.FileLogSourcePolicy{Id: "win-dup", IncludedPaths: []string{`C:\programdata\app\*.log`}},
+	})
+	require.ErrorIs(t, err, googlepolicy.ErrDuplicatePolicyID)
+	assert.Empty(t, psWinCaseConflict.Policies)
 }
 
 func TestPolicyValidation_CustomApplicationPaths(t *testing.T) {

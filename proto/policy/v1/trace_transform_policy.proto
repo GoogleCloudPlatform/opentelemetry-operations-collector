@@ -35,7 +35,10 @@ option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-col
 //   `additions`, `removals`, and `redactions`) are scoped strictly to the
 //   matched span's writable fields (`SPAN_RECORD_FIELD_NAME`) and `attributes`
 //   map (`TraceAttributeSelector` and `TraceTargetSelector`). Shared parent
-//   containers (`Resource`, `InstrumentationScope`) are never mutated.
+//   containers (`Resource`, `InstrumentationScope`) are never mutated. Span
+//   event attributes (e.g., `exception.message`, `exception.stacktrace`), link
+//   attributes, and `Status.message` are not supported as mutation or redaction
+//   targets in this version.
 // - Double-Applied Filtering (Pass 1 & Pass 2) & Sampling Order:
 //   `TraceFilterPolicy` rules run in Pass 1 (Pre-Transform) before
 //   `TraceTransformPolicy` stages (`renamings` -> `additions` -> `removals` ->

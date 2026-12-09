@@ -307,3 +307,322 @@ func TestPreviewLogs_ProtobufRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assertPreviewResults(t, outLogs, audit)
 }
+
+func TestPreviewLogs_FilterPass2Drop(t *testing.T) {
+	dropError := &policyv1.LogFilterPolicy{
+		Id:     "drop-error",
+		Action: policyv1.Action_ACTION_DROP.Enum(),
+		Matchers: []*policyv1.LogMatcher{
+			{
+				Target: &policyv1.LogFieldSelector{
+					Target: &policyv1.LogFieldSelector_RecordField{
+						RecordField: policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_TEXT,
+					},
+				},
+				Predicate: &policyv1.Predicate{
+					Kind: &policyv1.Predicate_Glob{Glob: "ERROR"},
+				},
+			},
+		},
+	}
+
+	escalateToError := &policyv1.LogTransformPolicy{
+		Id: "escalate",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_RecordField{
+						RecordField: policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_TEXT,
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "ERROR"}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	}
+
+	tc := &xdsv1.TelemetryCollector{
+		Policies: []*anypb.Any{mustAny(t, dropError), mustAny(t, escalateToError)},
+	}
+	tcJSON, err := protojson.Marshal(tc)
+	require.NoError(t, err)
+
+	ld := plog.NewLogs()
+	lr := ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	lr.SetSeverityText("INFO")
+
+	logsJSON, err := (&plog.JSONMarshaler{}).MarshalLogs(ld)
+	require.NoError(t, err)
+
+	outBytes, audit, err := PreviewLogs(logsJSON, tcJSON, FormatJSON)
+	require.NoError(t, err)
+
+	outLogs, err := (&plog.JSONUnmarshaler{}).UnmarshalLogs(outBytes)
+	require.NoError(t, err)
+	assert.Equal(t, 0, outLogs.ResourceLogs().Len())
+
+	require.Len(t, audit.Resources, 1)
+	assert.True(t, audit.Resources[0].Pruned)
+	require.Len(t, audit.Resources[0].Scopes, 1)
+	assert.True(t, audit.Resources[0].Scopes[0].Pruned)
+	require.Len(t, audit.Resources[0].Scopes[0].Logs, 1)
+
+	lp := audit.Resources[0].Scopes[0].Logs[0]
+	assert.Equal(t, "dropped", lp.Outcome)
+	assert.Nil(t, lp.OutputLocation)
+	require.NotNil(t, lp.FilterPass1)
+	assert.Equal(t, "pass_through", lp.FilterPass1.Decision)
+	require.Len(t, lp.Transforms, 1)
+	require.Len(t, lp.Transforms[0].Add, 1)
+	assert.True(t, lp.Transforms[0].Add[0].Applied)
+	assert.Equal(t, "overwritten", lp.Transforms[0].Add[0].Reason)
+	require.NotNil(t, lp.FilterPass2)
+	assert.Equal(t, "drop", lp.FilterPass2.Decision)
+	assert.Len(t, lp.FilterPass2.MatchedPolicies, 1)
+	assert.Equal(t, "drop-error", lp.FilterPass2.MatchedPolicies[0].PolicyID)
+}
+
+func TestPreviewLogs_MultiPolicyTieBreaking(t *testing.T) {
+	first := &policyv1.LogTransformPolicy{
+		Id: "a-first",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"shared"}},
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "from-a"}},
+				},
+			},
+		},
+	}
+	second := &policyv1.LogTransformPolicy{
+		Id: "b-second",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"shared"}},
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "from-b"}},
+				},
+			},
+		},
+	}
+
+	// Intentionally pass b-second before a-first; engine must run a-first then b-second.
+	tc := &xdsv1.TelemetryCollector{
+		Policies: []*anypb.Any{mustAny(t, second), mustAny(t, first)},
+	}
+	tcProto, err := proto.Marshal(tc)
+	require.NoError(t, err)
+
+	ld := plog.NewLogs()
+	ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	logsProto, err := (&plog.ProtoMarshaler{}).MarshalLogs(ld)
+	require.NoError(t, err)
+
+	outBytes, audit, err := PreviewLogs(logsProto, tcProto, FormatProtobuf)
+	require.NoError(t, err)
+
+	outLogs, err := (&plog.ProtoUnmarshaler{}).UnmarshalLogs(outBytes)
+	require.NoError(t, err)
+	v, ok := outLogs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes().Get("shared")
+	require.True(t, ok)
+	assert.Equal(t, "from-a", v.Str())
+
+	lp := audit.Resources[0].Scopes[0].Logs[0]
+	require.Len(t, lp.Transforms, 2)
+	assert.Equal(t, "a-first", lp.Transforms[0].PolicyID)
+	assert.True(t, lp.Transforms[0].Add[0].Applied)
+	assert.Equal(t, "added", lp.Transforms[0].Add[0].Reason)
+
+	assert.Equal(t, "b-second", lp.Transforms[1].PolicyID)
+	assert.False(t, lp.Transforms[1].Add[0].Applied)
+	assert.Equal(t, "target_exists_no_upsert", lp.Transforms[1].Add[0].Reason)
+}
+
+func TestPreviewLogs_RedactReasonsAndRenameConflict(t *testing.T) {
+	tx := &policyv1.LogTransformPolicy{
+		Id: "tx-reasons",
+		Renamings: []*policyv1.LogRenaming{
+			{
+				Source: &policyv1.LogAttributeSelector{
+					Target: &policyv1.LogAttributeSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"src1"}},
+					},
+				},
+				Target: &policyv1.LogAttributeSelector{
+					Target: &policyv1.LogAttributeSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"dst_conflict"}},
+					},
+				},
+			},
+			{
+				Source: &policyv1.LogAttributeSelector{
+					Target: &policyv1.LogAttributeSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"src2"}},
+					},
+				},
+				Target: &policyv1.LogAttributeSelector{
+					Target: &policyv1.LogAttributeSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"dst_overwrite"}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+		Redactions: []*policyv1.LogRedaction{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"num_attr"}},
+					},
+				},
+				Pattern: &policyv1.LogRedaction_Regex{Regex: `\d+`},
+			},
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"str_attr"}},
+					},
+				},
+				Pattern: &policyv1.LogRedaction_Regex{Regex: `secret-\d+`},
+			},
+		},
+	}
+
+	tc := &xdsv1.TelemetryCollector{Policies: []*anypb.Any{mustAny(t, tx)}}
+	tcJSON, err := protojson.Marshal(tc)
+	require.NoError(t, err)
+
+	ld := plog.NewLogs()
+	attrs := ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Attributes()
+	attrs.PutStr("src1", "v1")
+	attrs.PutStr("dst_conflict", "keep")
+	attrs.PutStr("src2", "v2")
+	attrs.PutStr("dst_overwrite", "old")
+	attrs.PutInt("num_attr", 42)
+	attrs.PutStr("str_attr", "plain-text")
+
+	logsJSON, err := (&plog.JSONMarshaler{}).MarshalLogs(ld)
+	require.NoError(t, err)
+
+	_, audit, err := PreviewLogs(logsJSON, tcJSON, FormatAuto)
+	require.NoError(t, err)
+
+	tp := audit.Resources[0].Scopes[0].Logs[0].Transforms[0]
+	require.Len(t, tp.Rename, 2)
+	assert.False(t, tp.Rename[0].Applied)
+	assert.Equal(t, "destination_exists_no_upsert", tp.Rename[0].Reason)
+	assert.True(t, tp.Rename[1].Applied)
+	assert.Equal(t, "overwritten", tp.Rename[1].Reason)
+
+	require.Len(t, tp.Redact, 2)
+	assert.False(t, tp.Redact[0].Applied)
+	assert.Equal(t, "not_a_string", tp.Redact[0].Reason)
+	assert.False(t, tp.Redact[1].Applied)
+	assert.Equal(t, "regex_no_match", tp.Redact[1].Reason)
+}
+
+func TestPreviewLogs_FailOpenPolicyErrors(t *testing.T) {
+	dupA := &policyv1.LogTransformPolicy{
+		Id: "dup-id",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"k"}},
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "a"}},
+				},
+			},
+		},
+	}
+	dupB := &policyv1.LogTransformPolicy{
+		Id: "dup-id",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"k"}},
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "b"}},
+				},
+			},
+		},
+	}
+	valid := &policyv1.LogTransformPolicy{
+		Id: "valid-add",
+		Additions: []*policyv1.LogAddition{
+			{
+				Target: &policyv1.LogTargetSelector{
+					Target: &policyv1.LogTargetSelector_LogAttributePath{
+						LogAttributePath: &policyv1.AttributePath{Segments: []string{"ok"}},
+					},
+				},
+				Source: &policyv1.LogAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "yes"}},
+				},
+			},
+		},
+	}
+
+	tc := &xdsv1.TelemetryCollector{
+		Policies: []*anypb.Any{mustAny(t, dupA), mustAny(t, dupB), mustAny(t, valid)},
+	}
+	tcJSON, err := protojson.Marshal(tc)
+	require.NoError(t, err)
+
+	ld := plog.NewLogs()
+	ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	logsJSON, err := (&plog.JSONMarshaler{}).MarshalLogs(ld)
+	require.NoError(t, err)
+
+	outBytes, audit, err := PreviewLogs(logsJSON, tcJSON, FormatAuto)
+	require.NoError(t, err)
+
+	require.NotEmpty(t, audit.PolicyErrors)
+	assert.Equal(t, "dup-id", audit.PolicyErrors[0].PolicyID)
+
+	outLogs, err := (&plog.JSONUnmarshaler{}).UnmarshalLogs(outBytes)
+	require.NoError(t, err)
+	attrs := outLogs.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(0).Attributes()
+	_, hasDup := attrs.Get("k")
+	assert.False(t, hasDup)
+	v, hasValid := attrs.Get("ok")
+	assert.True(t, hasValid)
+	assert.Equal(t, "yes", v.Str())
+}
+
+func TestPreviewLogsData_DoesNotMutateInput(t *testing.T) {
+	tc := buildTestTelemetryCollector(t)
+	tcProto, err := proto.Marshal(tc)
+	require.NoError(t, err)
+	ps, err := unmarshalPolicySet(tcProto, FormatProtobuf)
+	require.NoError(t, err)
+
+	ld := buildTestLogs()
+	outLogs, _, err := PreviewLogsData(ld, ps)
+	require.NoError(t, err)
+
+	// Input ld still has both resources and original attributes intact.
+	assert.Equal(t, 2, ld.ResourceLogs().Len())
+	assert.Equal(t, 1, outLogs.ResourceLogs().Len())
+
+	inAttrs := ld.ResourceLogs().At(1).ScopeLogs().At(0).LogRecords().At(1).Attributes()
+	_, hasOld := inAttrs.Get("old_key")
+	_, hasNew := inAttrs.Get("new_key")
+	assert.True(t, hasOld)
+	assert.False(t, hasNew)
+}

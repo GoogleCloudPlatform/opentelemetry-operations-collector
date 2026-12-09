@@ -426,7 +426,11 @@ func unmarshalPolicySet(data []byte, format Format) (*googlepolicy.PolicySet, er
 			if err := json.Unmarshal(trimmed, &rawPolicies); err != nil {
 				return nil, fmt.Errorf("unmarshal json policy array: %w", err)
 			}
-			return googlepolicy.MakePolicySet("", rawPolicies)
+			ps, err := googlepolicy.MakePolicySet("", rawPolicies)
+			if ps != nil {
+				return ps, nil
+			}
+			return nil, err
 		}
 	}
 
@@ -455,5 +459,9 @@ func unmarshalPolicySet(data []byte, format Format) (*googlepolicy.PolicySet, er
 		}
 		msgs = append(msgs, m)
 	}
-	return googlepolicy.MakePolicySetFromProtos("", tc.GetPolicySetRevision(), msgs)
+	ps, err := googlepolicy.MakePolicySetFromProtos("", tc.GetPolicySetRevision(), msgs)
+	if ps != nil {
+		return ps, nil
+	}
+	return nil, err
 }

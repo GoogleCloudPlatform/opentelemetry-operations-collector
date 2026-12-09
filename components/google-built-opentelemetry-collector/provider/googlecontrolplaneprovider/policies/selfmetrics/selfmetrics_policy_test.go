@@ -235,7 +235,7 @@ func TestSelfMetricsPolicy_Evaluate_WithProjectID(t *testing.T) {
 	collectorID := "custom-collector-id"
 	fleetID := "demo-fleet"
 	ctx := policy.ContextSetup(t.Context(), collectorID, fleetID)
-	ctx = context.WithValue(ctx, contextKeyProjectID, "my-gcp-project")
+	ctx = context.WithValue(ctx, googlepolicy.ContextKeyProjectID, "my-gcp-project")
 
 	conf, err := policy.Evaluate(ctx)
 	require.NoError(t, err)

@@ -16,10 +16,12 @@ package googlecontrolplaneprovider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -33,11 +35,14 @@ import (
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/event"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/windowseventlogsource"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/confmaptest"
+	"go.opentelemetry.io/collector/extension/extensiontest"
 	"go.opentelemetry.io/collector/featuregate"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -473,6 +478,115 @@ func TestRetrieve_WorkloadResourceFallbacks(t *testing.T) {
 			assert.Equal(t, tc.want, got["log_statements"], "log_statements")
 			assert.Equal(t, wantNonLog, got["metric_statements"], "metric_statements")
 			assert.Equal(t, wantNonLog, got["trace_statements"], "trace_statements")
+
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+	}
+}
+
+// TestRetrieve_DefaultDestinationAuthProject asserts that the resolved project
+// ID is propagated to extensions::googleclientauth/default_gcp_destination::project
+// and that the generated googleclientauth extension starts off-GCP with
+// external_account credentials without GOOGLE_CLOUD_PROJECT.
+func TestRetrieve_DefaultDestinationAuthProject(t *testing.T) {
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	tmpDir := t.TempDir()
+	tokenPath := filepath.Join(tmpDir, "token.txt")
+	require.NoError(t, os.WriteFile(tokenPath, []byte("dummy-oidc-jwt-token\n"), 0o600))
+	wifConfig, err := json.Marshal(map[string]any{
+		"universe_domain":    "googleapis.com",
+		"type":               "external_account",
+		"audience":           "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
+		"subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+		"token_url":          "https://sts.googleapis.com/v1/token",
+		"credential_source": map[string]any{
+			"file":   tokenPath,
+			"format": map[string]any{"type": "text"},
+		},
+	})
+	require.NoError(t, err)
+	wifPath := filepath.Join(tmpDir, "wif.json")
+	require.NoError(t, os.WriteFile(wifPath, wifConfig, 0o600))
+
+	fileDir := filepath.ToSlash(t.TempDir())
+	if !strings.HasPrefix(fileDir, "/") {
+		fileDir = "/" + fileDir
+	}
+
+	for _, tc := range []struct {
+		name        string
+		uri         string
+		wantProject string
+	}{
+		{
+			name:        "xds query parameter",
+			uri:         "googlecontrolplane:xds://127.0.0.1:1?project=my-project&project_number=123456789012&region=europe-west3&insecure=true",
+			wantProject: "my-project",
+		},
+		{
+			name:        "xds full fleet resource name",
+			uri:         "googlecontrolplane:xds://127.0.0.1:1?gcp.fleet_id=projects/fleet-project/locations/us-central1/fleets/my-fleet&insecure=true",
+			wantProject: "fleet-project",
+		},
+		{
+			name:        "xds numeric project only",
+			uri:         "googlecontrolplane:xds://127.0.0.1:1?project=123456789012&region=europe-west3&insecure=true",
+			wantProject: "",
+		},
+		{
+			name:        "file query parameter",
+			uri:         "googlecontrolplane:file://" + fileDir + "?project=file-project",
+			wantProject: "file-project",
+		},
+		{
+			name:        "file without project",
+			uri:         "googlecontrolplane:file://" + fileDir,
+			wantProject: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withFakeGCEMetadata(t)
+			if strings.Contains(tc.uri, "gcp.fleet_id=") {
+				t.Setenv("FLEET_ID", "")
+			} else {
+				t.Setenv("FLEET_ID", "1234")
+			}
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", wifPath)
+			t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			t.Setenv("CLOUD_REGION", "")
+			t.Setenv("GOOGLE_CLOUD_REGION", "")
+
+			p := createProvider()
+			ret, err := p.Retrieve(context.Background(), tc.uri, nil)
+			require.NoError(t, err)
+			require.NotNil(t, ret)
+
+			conf, err := ret.AsConf()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantProject, conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+			assert.Empty(t, BuiltInDestinationPolicy.ProjectID)
+
+			sub, err := conf.Sub("extensions::googleclientauth/default_gcp_destination")
+			require.NoError(t, err)
+			factory := googleclientauthextension.NewFactory()
+			cfg := factory.CreateDefaultConfig()
+			require.NoError(t, sub.Unmarshal(cfg))
+			ext, err := factory.Create(context.Background(), extensiontest.NewNopSettings(factory.Type()), cfg)
+			require.NoError(t, err)
+
+			startErr := ext.Start(context.Background(), componenttest.NewNopHost())
+			if tc.wantProject != "" {
+				require.NoError(t, startErr)
+				assert.NoError(t, ext.Shutdown(context.Background()))
+			} else {
+				require.ErrorContains(t, startErr, "no project set in config or found with application default credentials")
+			}
 
 			assert.NoError(t, p.Shutdown(context.Background()))
 		})

@@ -1405,6 +1405,20 @@ func TestFilterPolicyDriversRegistered(t *testing.T) {
 			},
 		},
 		{
+			policyType: "trace_transform",
+			raw: map[string]any{
+				"type": "trace_transform",
+				"id":   "test-trace-transform",
+				"removals": []any{
+					map[string]any{
+						"target": map[string]any{
+							"span_attribute_path": map[string]any{"segments": []any{"debug.attr"}},
+						},
+					},
+				},
+			},
+		},
+		{
 			policyType: "journald_source",
 			raw: map[string]any{
 				"type": "journald_source",

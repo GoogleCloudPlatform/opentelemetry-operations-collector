@@ -33,6 +33,7 @@ type Evaluator struct {
 	datapointMetricFilterPolicies    []googlepolicy.MetricFilterPolicyEvaluator
 	hasDatapointMetricFilterPolicies bool
 	traceFilterPolicies              []googlepolicy.TraceFilterPolicyEvaluator
+	traceTransformPolicies           []googlepolicy.TraceTransformPolicyEvaluator
 	traceSamplingPolicies            []googlepolicy.TraceSamplingPolicyEvaluator
 }
 
@@ -61,18 +62,27 @@ func NewEvaluator(policies []googlepolicy.TransformationPolicy) (*Evaluator, err
 			ev.addMetricFilterPolicy(p)
 		case googlepolicy.TraceFilterPolicyEvaluator:
 			ev.addTraceFilterPolicy(p)
+		case googlepolicy.TraceTransformPolicyEvaluator:
+			if err := p.Validate(); err != nil {
+				return nil, fmt.Errorf("transformation policy %q failed validation: %w", p.PolicyName(), err)
+			}
+			ev.addTraceTransformPolicy(p)
 		case googlepolicy.TraceSamplingPolicyEvaluator:
 			ev.addTraceSamplingPolicy(p)
 		default:
 			return nil, fmt.Errorf(
 				"transformation policy %q (%T) implements none of googlepolicy.LogFilterPolicyEvaluator, "+
 					"googlepolicy.LogTransformPolicyEvaluator, googlepolicy.MetricFilterPolicyEvaluator, "+
-					"googlepolicy.TraceFilterPolicyEvaluator or googlepolicy.TraceSamplingPolicyEvaluator: "+
+					"googlepolicy.TraceFilterPolicyEvaluator, googlepolicy.TraceTransformPolicyEvaluator "+
+					"or googlepolicy.TraceSamplingPolicyEvaluator: "+
 					"transformation policies must implement one of them",
 				tp.PolicyName(), tp)
 		}
 	}
 	slices.SortFunc(ev.logTransformPolicies, func(a, b googlepolicy.LogTransformPolicyEvaluator) int {
+		return cmp.Compare(a.PolicyName(), b.PolicyName())
+	})
+	slices.SortFunc(ev.traceTransformPolicies, func(a, b googlepolicy.TraceTransformPolicyEvaluator) int {
 		return cmp.Compare(a.PolicyName(), b.PolicyName())
 	})
 	return ev, nil
@@ -98,6 +108,10 @@ func (e *Evaluator) addMetricFilterPolicy(p googlepolicy.MetricFilterPolicyEvalu
 
 func (e *Evaluator) addTraceFilterPolicy(p googlepolicy.TraceFilterPolicyEvaluator) {
 	e.traceFilterPolicies = append(e.traceFilterPolicies, p)
+}
+
+func (e *Evaluator) addTraceTransformPolicy(p googlepolicy.TraceTransformPolicyEvaluator) {
+	e.traceTransformPolicies = append(e.traceTransformPolicies, p)
 }
 
 func (e *Evaluator) addTraceSamplingPolicy(p googlepolicy.TraceSamplingPolicyEvaluator) {

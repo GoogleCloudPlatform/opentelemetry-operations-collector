@@ -45,7 +45,6 @@ const PolicyType = "self_metrics"
 
 const contextKeyCollectorID = "COLLECTOR_ID"
 const contextKeyFleetID = "FLEET_ID"
-const contextKeyProjectID = "PROJECT_ID"
 const contextKeyRegion = "REGION"
 
 type SelfMetricsPolicy struct {
@@ -131,7 +130,7 @@ func (p *SelfMetricsPolicy) Evaluate(ctx context.Context) (*confmap.Conf, error)
 			Value: fleetID,
 		},
 	}
-	if v := ctx.Value(contextKeyProjectID); v != nil && v != "" {
+	if v := ctx.Value(googlepolicy.ContextKeyProjectID); v != nil && v != "" {
 		attrs = append(attrs, config.AttributeNameValue{
 			Name:  "gcp.project_id",
 			Value: v,

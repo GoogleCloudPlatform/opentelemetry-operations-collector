@@ -103,7 +103,24 @@ func TestPathGuardrail_NormalizePattern(t *testing.T) {
 	assert.Equal(t, "/var/log/App.log", normalizePattern("/var/log/App.log"))
 	assert.Equal(t, "/opt/MyService/logs/*.log", normalizePattern("/opt/MyService/logs/*.log"))
 
-	// Windows path normalizes drive to uppercase, rest to lowercase, separators to '/'.
-	assert.Equal(t, "C:/programdata/myapp/logs/*.log", normalizePattern(`C:\ProgramData\MyApp\logs\*.log`))
-	assert.Equal(t, "C:/programdata/myapp/logs/*.log", normalizePattern(`c:/ProgramData/MyApp/logs/*.log`))
+	// Windows path converts separators to '/' while preserving configured casing.
+	assert.Equal(t, "C:/ProgramData/MyApp/logs/*.log", normalizePattern(`C:\ProgramData\MyApp\logs\*.log`))
+	assert.Equal(t, "C:/Program Files/MyApp/ExactCamel.txt", normalizePattern(`C:\Program Files\MyApp\ExactCamel.txt`))
+	assert.Equal(t, "c:/ProgramData/MyApp/logs/*.log", normalizePattern(`c:/ProgramData/MyApp/logs/*.log`))
+	assert.Equal(t, "c:/ProgramData/MyApp/logs/*.log", normalizePattern(`c:\ProgramData\MyApp\logs\*.log`))
+}
+
+func TestPathGuardrail_PatternDedupeKey(t *testing.T) {
+	// Linux path remains case-sensitive.
+	assert.Equal(t, "/var/log/App.log", patternDedupeKey("/var/log/App.log"))
+	assert.NotEqual(t, patternDedupeKey("/var/log/App.log"), patternDedupeKey("/var/log/app.log"))
+
+	// Windows drive-letter paths normalize separators and lowercase for comparison.
+	assert.Equal(t, "c:/programdata/myapp/logs/*.log", patternDedupeKey(`C:\ProgramData\MyApp\logs\*.log`))
+	assert.Equal(t, "c:/programdata/myapp/logs/*.log", patternDedupeKey(`c:/ProgramData/MyApp/logs/*.log`))
+	assert.Equal(t, "c:/programdata/myapp/logs/*.log", patternDedupeKey(`C:/programdata/myapp/logs/*.log`))
+
+	// Non-drive paths are returned unchanged.
+	assert.Equal(t, "C:", patternDedupeKey("C:"))
+	assert.Equal(t, "Relative/Path/*.log", patternDedupeKey("Relative/Path/*.log"))
 }

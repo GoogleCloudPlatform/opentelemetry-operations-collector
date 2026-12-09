@@ -55,16 +55,25 @@ func hasValidGlobSyntax(pattern string) bool {
 	return true
 }
 
-// normalizePattern converts an include pattern into its canonical form.
-// For Windows paths, separators become '/' and the path is normalized
-// (drive letter uppercase, path lowercased).
-// For Linux/Unix paths, the pattern is returned unchanged.
+// normalizePattern converts an include pattern for forwarding to filelog.
+// For Windows drive-letter paths, '\' separators become '/' while configured
+// casing is preserved so emitted log.file.path and log.file.name attributes
+// keep their expected casing. For all other paths, the pattern is returned
+// unchanged.
 func normalizePattern(pattern string) string {
 	if isWindowsAbsolute(pattern) {
-		normalized := strings.ReplaceAll(pattern, "\\", "/")
-		drive := strings.ToUpper(normalized[:1])
-		rest := strings.ToLower(normalized[2:])
-		return drive + ":" + rest
+		return strings.ReplaceAll(pattern, "\\", "/")
+	}
+	return pattern
+}
+
+// patternDedupeKey returns a canonical key for deduplicating include patterns.
+// For Windows drive-letter paths, '\' separators become '/' and the path is
+// lowercased for case-insensitive comparison. For all other paths, the pattern
+// is returned unchanged.
+func patternDedupeKey(pattern string) string {
+	if isWindowsAbsolute(pattern) {
+		return strings.ToLower(strings.ReplaceAll(pattern, "\\", "/"))
 	}
 	return pattern
 }

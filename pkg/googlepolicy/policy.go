@@ -156,6 +156,22 @@ type LogTransformPolicyEvaluator interface {
 	TransformLog(ctx LogContext) TransformResult
 }
 
+// TransformStepResult records the outcome of a single transform operation
+// (one rename, add, remove, or redact step) within a LogTransformPolicy stage.
+type TransformStepResult struct {
+	Target  string `json:"target"`
+	Applied bool   `json:"applied"`
+	Reason  string `json:"reason"`
+}
+
+// ObservedLogTransformPolicyEvaluator is an optional extension of
+// LogTransformPolicyEvaluator that reports per-operation outcomes within each
+// transform stage.
+type ObservedLogTransformPolicyEvaluator interface {
+	LogTransformPolicyEvaluator
+	TransformLogStageObserved(stage TransformStage, ctx LogContext, onStep func(TransformStepResult)) TransformResult
+}
+
 // MetricContext holds the contextual information needed to evaluate a single
 // metric datapoint. DatapointAttributes is empty when the policy set is
 // evaluated at instrument level only.

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
@@ -73,20 +74,24 @@ var (
 	ErrEmptyRedactRegex = errors.New("redact regex cannot be empty; leave pattern unset for whole-field redaction")
 )
 
-type compiledAction func(ctx googlepolicy.LogContext) bool
+type compiledAction struct {
+	target string
+	fn     func(ctx googlepolicy.LogContext) (applied bool, reason string)
+}
 
 // Policy represents a compiled, validated LogTransformPolicy ready for hot-loop evaluation.
 type Policy struct {
 	proto      *policyv1.LogTransformPolicy
 	matchers   []matcher.CompiledLogMatcher
-	renamings  []compiledAction
-	additions  []compiledAction
-	removals   []compiledAction
-	redactions []compiledAction
+	renamings  []*compiledAction
+	additions  []*compiledAction
+	removals   []*compiledAction
+	redactions []*compiledAction
 }
 
 var _ googlepolicy.TransformationPolicy = (*Policy)(nil)
 var _ googlepolicy.LogTransformPolicyEvaluator = (*Policy)(nil)
+var _ googlepolicy.ObservedLogTransformPolicyEvaluator = (*Policy)(nil)
 
 // NewPolicyFromProto validates and compiles a LogTransformPolicy protobuf into a Policy.
 func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
@@ -106,9 +111,9 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 		return nil, ErrMissingAction
 	}
 
-	var renamings []compiledAction
+	var renamings []*compiledAction
 	if len(pb.GetRenamings()) > 0 {
-		renamings = make([]compiledAction, 0, len(pb.GetRenamings()))
+		renamings = make([]*compiledAction, 0, len(pb.GetRenamings()))
 		for i, op := range pb.GetRenamings() {
 			cr, err := compileRename(op)
 			if err != nil {
@@ -118,9 +123,9 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 		}
 	}
 
-	var additions []compiledAction
+	var additions []*compiledAction
 	if len(pb.GetAdditions()) > 0 {
-		additions = make([]compiledAction, 0, len(pb.GetAdditions()))
+		additions = make([]*compiledAction, 0, len(pb.GetAdditions()))
 		for i, op := range pb.GetAdditions() {
 			ca, err := compileAdd(op)
 			if err != nil {
@@ -130,9 +135,9 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 		}
 	}
 
-	var removals []compiledAction
+	var removals []*compiledAction
 	if len(pb.GetRemovals()) > 0 {
-		removals = make([]compiledAction, 0, len(pb.GetRemovals()))
+		removals = make([]*compiledAction, 0, len(pb.GetRemovals()))
 		for i, op := range pb.GetRemovals() {
 			cr, err := compileRemove(op)
 			if err != nil {
@@ -142,9 +147,9 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 		}
 	}
 
-	var redactions []compiledAction
+	var redactions []*compiledAction
 	if len(pb.GetRedactions()) > 0 {
-		redactions = make([]compiledAction, 0, len(pb.GetRedactions()))
+		redactions = make([]*compiledAction, 0, len(pb.GetRedactions()))
 		for i, op := range pb.GetRedactions() {
 			crd, err := compileRedact(op)
 			if err != nil {
@@ -225,7 +230,14 @@ func (p *Policy) MatchesLog(ctx googlepolicy.LogContext) bool {
 // TransformModified if at least one operation in the stage modified ctx, or
 // TransformNoMatch otherwise.
 func (p *Policy) TransformLogStage(stage googlepolicy.TransformStage, ctx googlepolicy.LogContext) googlepolicy.TransformResult {
-	var ops []compiledAction
+	return p.TransformLogStageObserved(stage, ctx, nil)
+}
+
+// TransformLogStageObserved executes this policy's compiled operations for the
+// given stage in slice order and, if onStep is non-nil, reports each
+// individual operation's outcome.
+func (p *Policy) TransformLogStageObserved(stage googlepolicy.TransformStage, ctx googlepolicy.LogContext, onStep func(googlepolicy.TransformStepResult)) googlepolicy.TransformResult {
+	var ops []*compiledAction
 	switch stage {
 	case googlepolicy.TransformStageRename:
 		ops = p.renamings
@@ -240,8 +252,16 @@ func (p *Policy) TransformLogStage(stage googlepolicy.TransformStage, ctx google
 	}
 	var modified bool
 	for _, op := range ops {
-		if op(ctx) {
+		applied, reason := op.fn(ctx)
+		if applied {
 			modified = true
+		}
+		if onStep != nil {
+			onStep(googlepolicy.TransformStepResult{
+				Target:  op.target,
+				Applied: applied,
+				Reason:  reason,
+			})
 		}
 	}
 	if !modified {
@@ -276,7 +296,7 @@ func (p *Policy) TransformLog(ctx googlepolicy.LogContext) googlepolicy.Transfor
 	return googlepolicy.TransformModified
 }
 
-func compileAdd(a *policyv1.LogAddition) (compiledAction, error) {
+func compileAdd(a *policyv1.LogAddition) (*compiledAction, error) {
 	if a == nil {
 		return nil, ErrMissingAction
 	}
@@ -307,71 +327,117 @@ func compileAdd(a *policyv1.LogAddition) (compiledAction, error) {
 		return nil, fmt.Errorf("%w: %T", ErrUnsupportedAction, s)
 	}
 
+	targetStr := formatLogTarget(target)
+	upsert := a.GetUpsertEnabled()
+
 	switch t := target.Target.(type) {
 	case *policyv1.LogTargetSelector_LogAttributePath:
 		if t == nil {
 			return nil, ErrMissingTarget
 		}
-		setAttr, err := matcher.CompilePathSetter(t.LogAttributePath, "log", val, a.GetUpsertEnabled())
+		steps, err := matcher.CompilePath(t.LogAttributePath, "log")
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			return setAttr(ctx.Record.Attributes())
+		setAttr, err := matcher.CompilePathSetter(t.LogAttributePath, "log", val, upsert)
+		if err != nil {
+			return nil, err
+		}
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				attrs := ctx.Record.Attributes()
+				existed := matcher.PathExists(attrs, steps)
+				if !setAttr(attrs) {
+					if !upsert && existed {
+						return false, "target_exists_no_upsert"
+					}
+					return false, "parent_not_a_map"
+				}
+				if existed {
+					return true, "overwritten"
+				}
+				return true, "added"
+			},
 		}, nil
 
 	case *policyv1.LogTargetSelector_BodyFieldPath:
 		if t == nil {
 			return nil, ErrMissingTarget
 		}
-		setBodyField, err := matcher.CompilePathSetter(t.BodyFieldPath, "body", val, a.GetUpsertEnabled())
+		steps, err := matcher.CompilePath(t.BodyFieldPath, "body")
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			body := ctx.Record.Body()
-			if !bodyExists(body) {
-				body.SetEmptyMap()
-			} else if body.Type() != pcommon.ValueTypeMap {
-				return false
-			}
-			return setBodyField(body.Map())
+		setBodyField, err := matcher.CompilePathSetter(t.BodyFieldPath, "body", val, upsert)
+		if err != nil {
+			return nil, err
+		}
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				body := ctx.Record.Body()
+				if !bodyExists(body) {
+					body.SetEmptyMap()
+				} else if body.Type() != pcommon.ValueTypeMap {
+					return false, "body_not_a_map"
+				}
+				m := body.Map()
+				existed := matcher.PathExists(m, steps)
+				if !setBodyField(m) {
+					if !upsert && existed {
+						return false, "target_exists_no_upsert"
+					}
+					return false, "parent_not_a_map"
+				}
+				if existed {
+					return true, "overwritten"
+				}
+				return true, "added"
+			},
 		}, nil
 
 	case *policyv1.LogTargetSelector_RecordField:
 		if t == nil {
 			return nil, ErrMissingTarget
 		}
-		return compileRecordFieldAdd(t.RecordField, val, a.GetUpsertEnabled())
+		return compileRecordFieldAdd(targetStr, t.RecordField, val, upsert)
 
 	default:
 		return nil, ErrMissingTarget
 	}
 }
 
-func compileRecordFieldAdd(field policyv1.LogRecordField, val *policyv1.Value, upsert bool) (compiledAction, error) {
+func compileRecordFieldAdd(targetStr string, field policyv1.LogRecordField, val *policyv1.Value, upsert bool) (*compiledAction, error) {
 	switch field {
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_BODY:
 		setBody, err := matcher.CompileValueSetter(val)
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			body := ctx.Record.Body()
-			if !upsert && bodyExists(body) {
-				return false
-			}
-			setBody(body)
-			return true
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				body := ctx.Record.Body()
+				existed := bodyExists(body)
+				if !upsert && existed {
+					return false, "target_exists_no_upsert"
+				}
+				setBody(body)
+				if existed {
+					return true, "overwritten"
+				}
+				return true, "added"
+			},
 		}, nil
 
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_TEXT:
@@ -379,15 +445,22 @@ func compileRecordFieldAdd(field policyv1.LogRecordField, val *policyv1.Value, u
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			if !upsert && ctx.Record.SeverityText() != "" {
-				return false
-			}
-			ctx.Record.SetSeverityText(s)
-			return true
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				existed := ctx.Record.SeverityText() != ""
+				if !upsert && existed {
+					return false, "target_exists_no_upsert"
+				}
+				ctx.Record.SetSeverityText(s)
+				if existed {
+					return true, "overwritten"
+				}
+				return true, "added"
+			},
 		}, nil
 
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_NUMBER:
@@ -395,15 +468,22 @@ func compileRecordFieldAdd(field policyv1.LogRecordField, val *policyv1.Value, u
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			if !upsert && ctx.Record.SeverityNumber() != plog.SeverityNumberUnspecified {
-				return false
-			}
-			ctx.Record.SetSeverityNumber(sev)
-			return true
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				existed := ctx.Record.SeverityNumber() != plog.SeverityNumberUnspecified
+				if !upsert && existed {
+					return false, "target_exists_no_upsert"
+				}
+				ctx.Record.SetSeverityNumber(sev)
+				if existed {
+					return true, "overwritten"
+				}
+				return true, "added"
+			},
 		}, nil
 
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_TRACE_ID,
@@ -415,7 +495,7 @@ func compileRecordFieldAdd(field policyv1.LogRecordField, val *policyv1.Value, u
 	}
 }
 
-func compileRemove(a *policyv1.LogRemoval) (compiledAction, error) {
+func compileRemove(a *policyv1.LogRemoval) (*compiledAction, error) {
 	if a == nil {
 		return nil, ErrMissingTarget
 	}
@@ -432,6 +512,8 @@ func compileRemove(a *policyv1.LogRemoval) (compiledAction, error) {
 		return nil, ErrMissingTarget
 	}
 
+	targetStr := formatLogAttrSelector(a.Target)
+
 	switch t := a.Target.Target.(type) {
 	case *policyv1.LogAttributeSelector_LogAttributePath:
 		if t == nil {
@@ -441,11 +523,17 @@ func compileRemove(a *policyv1.LogRemoval) (compiledAction, error) {
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			return rmAttr(ctx.Record.Attributes())
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				if !rmAttr(ctx.Record.Attributes()) {
+					return false, "target_absent"
+				}
+				return true, "removed"
+			},
 		}, nil
 
 	case *policyv1.LogAttributeSelector_BodyFieldPath:
@@ -456,15 +544,21 @@ func compileRemove(a *policyv1.LogRemoval) (compiledAction, error) {
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			body := ctx.Record.Body()
-			if body.Type() != pcommon.ValueTypeMap {
-				return false
-			}
-			return rmBody(body.Map())
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				body := ctx.Record.Body()
+				if body.Type() != pcommon.ValueTypeMap {
+					return false, "body_not_a_map"
+				}
+				if !rmBody(body.Map()) {
+					return false, "target_absent"
+				}
+				return true, "removed"
+			},
 		}, nil
 
 	default:
@@ -472,7 +566,7 @@ func compileRemove(a *policyv1.LogRemoval) (compiledAction, error) {
 	}
 }
 
-func compileRename(a *policyv1.LogRenaming) (compiledAction, error) {
+func compileRename(a *policyv1.LogRenaming) (*compiledAction, error) {
 	if a == nil {
 		return nil, ErrMissingAction
 	}
@@ -553,10 +647,15 @@ func compileRename(a *policyv1.LogRenaming) (compiledAction, error) {
 		return nil, err
 	}
 
+	targetStr := formatLogAttrSelector(a.Source) + " -> " + formatLogAttrSelector(a.Target)
+
 	if srcInBody == tgtInBody {
 		if slices.Equal(srcAttrPath.GetSegments(), tgtAttrPath.GetSegments()) {
-			return func(_ googlepolicy.LogContext) bool {
-				return false
+			return &compiledAction{
+				target: targetStr,
+				fn: func(_ googlepolicy.LogContext) (bool, string) {
+					return false, "same_source_and_target"
+				},
 			}, nil
 		}
 		if isPathPrefix(srcAttrPath.GetSegments(), tgtAttrPath.GetSegments()) {
@@ -579,53 +678,60 @@ func compileRename(a *policyv1.LogRenaming) (compiledAction, error) {
 
 	upsert := a.GetUpsertEnabled()
 
-	return func(ctx googlepolicy.LogContext) bool {
-		if ctx.Record == (plog.LogRecord{}) {
-			return false
-		}
-
-		var srcMap pcommon.Map
-		if srcInBody {
-			body := ctx.Record.Body()
-			if body.Type() != pcommon.ValueTypeMap {
-				return false
+	return &compiledAction{
+		target: targetStr,
+		fn: func(ctx googlepolicy.LogContext) (bool, string) {
+			if ctx.Record == (plog.LogRecord{}) {
+				return false, "missing_record"
 			}
-			srcMap = body.Map()
-		} else {
-			srcMap = ctx.Record.Attributes()
-		}
 
-		srcVal, ok := matcher.EvalPathValue(srcMap, srcSteps)
-		if !ok {
-			return false
-		}
-
-		var tgtMap pcommon.Map
-		if tgtInBody {
-			body := ctx.Record.Body()
-			if !bodyExists(body) {
-				body.SetEmptyMap()
-			} else if body.Type() != pcommon.ValueTypeMap {
-				return false
+			var srcMap pcommon.Map
+			if srcInBody {
+				body := ctx.Record.Body()
+				if body.Type() != pcommon.ValueTypeMap {
+					return false, "source_body_not_a_map"
+				}
+				srcMap = body.Map()
+			} else {
+				srcMap = ctx.Record.Attributes()
 			}
-			tgtMap = body.Map()
-		} else {
-			tgtMap = ctx.Record.Attributes()
-		}
 
-		if !upsert && matcher.PathExists(tgtMap, tgtSteps) {
-			return false
-		}
+			srcVal, ok := matcher.EvalPathValue(srcMap, srcSteps)
+			if !ok {
+				return false, "source_absent"
+			}
 
-		if !writeTarget(tgtMap, srcVal) {
-			return false
-		}
-		removeSource(srcMap)
-		return true
+			var tgtMap pcommon.Map
+			if tgtInBody {
+				body := ctx.Record.Body()
+				if !bodyExists(body) {
+					body.SetEmptyMap()
+				} else if body.Type() != pcommon.ValueTypeMap {
+					return false, "target_body_not_a_map"
+				}
+				tgtMap = body.Map()
+			} else {
+				tgtMap = ctx.Record.Attributes()
+			}
+
+			tgtExisted := matcher.PathExists(tgtMap, tgtSteps)
+			if !upsert && tgtExisted {
+				return false, "destination_exists_no_upsert"
+			}
+
+			if !writeTarget(tgtMap, srcVal) {
+				return false, "destination_parent_not_a_map"
+			}
+			removeSource(srcMap)
+			if tgtExisted {
+				return true, "overwritten"
+			}
+			return true, "renamed"
+		},
 	}, nil
 }
 
-func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
+func compileRedact(a *policyv1.LogRedaction) (*compiledAction, error) {
 	if a == nil {
 		return nil, ErrMissingAction
 	}
@@ -642,6 +748,8 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 	if target.Target == nil {
 		return nil, ErrMissingTarget
 	}
+
+	targetStr := formatLogTarget(target)
 
 	var (
 		isLogAttr     bool
@@ -713,92 +821,104 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 
 	switch {
 	case isLogAttr:
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			val, ok := matcher.EvalPathValue(ctx.Record.Attributes(), steps)
-			if !ok {
-				return false
-			}
-			return redactAnyValue(val, hasRegex, redactStr, replacement)
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				val, ok := matcher.EvalPathValue(ctx.Record.Attributes(), steps)
+				if !ok {
+					return false, "target_absent"
+				}
+				return redactAnyValue(val, hasRegex, redactStr, replacement)
+			},
 		}, nil
 
 	case isBodyField:
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			body := ctx.Record.Body()
-			if body.Type() != pcommon.ValueTypeMap {
-				return false
-			}
-			val, ok := matcher.EvalPathValue(body.Map(), steps)
-			if !ok {
-				return false
-			}
-			return redactAnyValue(val, hasRegex, redactStr, replacement)
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				body := ctx.Record.Body()
+				if body.Type() != pcommon.ValueTypeMap {
+					return false, "body_not_a_map"
+				}
+				val, ok := matcher.EvalPathValue(body.Map(), steps)
+				if !ok {
+					return false, "target_absent"
+				}
+				return redactAnyValue(val, hasRegex, redactStr, replacement)
+			},
 		}, nil
 
 	case isRecordField:
-		return compileRecordFieldRedact(recordField, hasRegex, redactStr, replacement)
+		return compileRecordFieldRedact(targetStr, recordField, hasRegex, redactStr, replacement)
 
 	default:
 		return nil, ErrMissingTarget
 	}
 }
 
-func redactAnyValue(val pcommon.Value, hasRegex bool, redactStr func(string) (string, bool), replacement string) bool {
+func redactAnyValue(val pcommon.Value, hasRegex bool, redactStr func(string) (string, bool), replacement string) (bool, string) {
 	if hasRegex {
 		if val.Type() != pcommon.ValueTypeStr {
-			return false
+			return false, "not_a_string"
 		}
 		redacted, modified := redactStr(val.Str())
 		if !modified {
-			return false
+			return false, "regex_no_match"
 		}
 		val.SetStr(redacted)
-		return true
+		return true, "redacted"
 	}
 	if val.Type() == pcommon.ValueTypeEmpty {
-		return false
+		return false, "target_absent"
 	}
 	if val.Type() == pcommon.ValueTypeStr && val.Str() == replacement {
-		return false
+		return false, "already_redacted"
 	}
 	val.SetStr(replacement)
-	return true
+	return true, "redacted"
 }
 
-func compileRecordFieldRedact(field policyv1.LogRecordField, hasRegex bool, redactStr func(string) (string, bool), replacement string) (compiledAction, error) {
+func compileRecordFieldRedact(targetStr string, field policyv1.LogRecordField, hasRegex bool, redactStr func(string) (string, bool), replacement string) (*compiledAction, error) {
 	switch field {
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_BODY:
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			body := ctx.Record.Body()
-			if !bodyExists(body) {
-				return false
-			}
-			return redactAnyValue(body, hasRegex, redactStr, replacement)
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				body := ctx.Record.Body()
+				if !bodyExists(body) {
+					return false, "target_absent"
+				}
+				return redactAnyValue(body, hasRegex, redactStr, replacement)
+			},
 		}, nil
 
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_TEXT:
-		return func(ctx googlepolicy.LogContext) bool {
-			if ctx.Record == (plog.LogRecord{}) {
-				return false
-			}
-			sev := ctx.Record.SeverityText()
-			if sev == "" {
-				return false
-			}
-			redacted, modified := redactStr(sev)
-			if !modified {
-				return false
-			}
-			ctx.Record.SetSeverityText(redacted)
-			return true
+		return &compiledAction{
+			target: targetStr,
+			fn: func(ctx googlepolicy.LogContext) (bool, string) {
+				if ctx.Record == (plog.LogRecord{}) {
+					return false, "missing_record"
+				}
+				sev := ctx.Record.SeverityText()
+				if sev == "" {
+					return false, "target_absent"
+				}
+				redacted, modified := redactStr(sev)
+				if !modified {
+					return false, "regex_no_match"
+				}
+				ctx.Record.SetSeverityText(redacted)
+				return true, "redacted"
+			},
 		}, nil
 
 	case policyv1.LogRecordField_LOG_RECORD_FIELD_SEVERITY_NUMBER,
@@ -808,6 +928,51 @@ func compileRecordFieldRedact(field policyv1.LogRecordField, hasRegex bool, reda
 
 	default:
 		return nil, errors.New("log record field cannot be unspecified")
+	}
+}
+
+func formatLogTarget(t *policyv1.LogTargetSelector) string {
+	if t == nil {
+		return ""
+	}
+	switch v := t.Target.(type) {
+	case *policyv1.LogTargetSelector_LogAttributePath:
+		if v == nil {
+			return ""
+		}
+		return "log_attribute[" + strings.Join(v.LogAttributePath.GetSegments(), ".") + "]"
+	case *policyv1.LogTargetSelector_BodyFieldPath:
+		if v == nil {
+			return ""
+		}
+		return "body_field[" + strings.Join(v.BodyFieldPath.GetSegments(), ".") + "]"
+	case *policyv1.LogTargetSelector_RecordField:
+		if v == nil {
+			return ""
+		}
+		return "record_field[" + strings.TrimPrefix(v.RecordField.String(), "LOG_RECORD_FIELD_") + "]"
+	default:
+		return ""
+	}
+}
+
+func formatLogAttrSelector(s *policyv1.LogAttributeSelector) string {
+	if s == nil {
+		return ""
+	}
+	switch v := s.Target.(type) {
+	case *policyv1.LogAttributeSelector_LogAttributePath:
+		if v == nil {
+			return ""
+		}
+		return "log_attribute[" + strings.Join(v.LogAttributePath.GetSegments(), ".") + "]"
+	case *policyv1.LogAttributeSelector_BodyFieldPath:
+		if v == nil {
+			return ""
+		}
+		return "body_field[" + strings.Join(v.BodyFieldPath.GetSegments(), ".") + "]"
+	default:
+		return ""
 	}
 }
 

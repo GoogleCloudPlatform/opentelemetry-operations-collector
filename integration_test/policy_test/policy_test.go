@@ -44,10 +44,12 @@ import (
 	xdsv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/xds/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/filelogsource"
+	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/udplogsource"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/google/go-cmp/cmp"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/provider/envprovider"
@@ -755,6 +757,7 @@ func testCollectorFactories() (otelcol.Factories, error) {
 	factories.Receivers, err = otelcol.MakeFactoryMap[receiver.Factory](
 		otlpreceiver.NewFactory(),
 		filelogreceiver.NewFactory(),
+		udplogreceiver.NewFactory(),
 		newStubReceiverFactory("nop"),
 		newStubReceiverFactory("hostmetrics"),
 		iisreceiver.NewFactory(),
@@ -3058,6 +3061,307 @@ func TestFileLogSourcePolicy_Integration(t *testing.T) {
 	if filepath.Clean(foundFilePath) != filepath.Clean(logFilePath) {
 		t.Errorf("expected log.file.path attribute %q, got %q", logFilePath, foundFilePath)
 	}
+}
+
+func TestUdpLogSourcePolicy_Integration(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+
+	runSubtest := func(t *testing.T, enableStableGate bool) {
+		if enableStableGate {
+			if otelcolBin != "" {
+				t.Skip("cannot toggle in-process feature gate when running external --otelcol binary")
+			}
+			const gateID = "stanza.udp.useStableNetworkAttributes"
+			wasEnabled := false
+			featuregate.GlobalRegistry().VisitAll(func(g *featuregate.Gate) {
+				if g.ID() == gateID {
+					wasEnabled = g.IsEnabled()
+				}
+			})
+			if err := featuregate.GlobalRegistry().Set(gateID, true); err != nil {
+				t.Fatalf("failed to enable %s: %v", gateID, err)
+			}
+			t.Cleanup(func() {
+				if err := featuregate.GlobalRegistry().Set(gateID, wasEnabled); err != nil {
+					t.Errorf("failed to restore %s: %v", gateID, err)
+				}
+			})
+		}
+
+		tempDir := t.TempDir()
+		policiesDir := filepath.Join(tempDir, "policies")
+		if err := os.MkdirAll(policiesDir, 0755); err != nil {
+			t.Fatalf("failed to create policies directory: %v", err)
+		}
+
+		udpPort := allocateEphemeralPorts(t, 1)[0]
+
+		// Write two policies targeting the same listener via IPv4 and IPv4-mapped IPv6
+		// to prove deduplication avoids EADDRINUSE, plus a LogTransformPolicy that matches
+		// on integer network.local.port to prove downstream policy interoperability.
+		udpPolicy1 := fmt.Sprintf(`{
+  "type": "udp_log_source",
+  "id": "udp-source-primary",
+  "listen_address": "127.0.0.1:%d"
+}`, udpPort)
+		udpPolicy2 := fmt.Sprintf(`{
+  "type": "udp_log_source",
+  "id": "udp-source-mapped-dup",
+  "listen_address": "[::ffff:127.0.0.1]:%d"
+}`, udpPort)
+		transformPolicy := fmt.Sprintf(`{
+  "type": "log_transform",
+  "id": "tag-by-udp-port",
+  "matchers": [
+    {
+      "target": {"log_attribute_path": {"segments": ["network.transport"]}},
+      "predicate": {"equality": {"string_value": "udp"}}
+    },
+    {
+      "target": {"log_attribute_path": {"segments": ["network.local.port"]}},
+      "predicate": {"equality": {"int_value": %d}}
+    }
+  ],
+  "additions": [
+    {
+      "target": {"log_attribute_path": {"segments": ["matched.udp.port"]}},
+      "value": {"string_value": "yes"}
+    }
+  ]
+}`, udpPort)
+
+		if err := os.WriteFile(filepath.Join(policiesDir, "01-udp-primary.json"), []byte(udpPolicy1), 0644); err != nil {
+			t.Fatalf("failed to write primary udp policy: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(policiesDir, "02-udp-dup.json"), []byte(udpPolicy2), 0644); err != nil {
+			t.Fatalf("failed to write duplicate udp policy: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(policiesDir, "03-transform.json"), []byte(transformPolicy), 0644); err != nil {
+			t.Fatalf("failed to write transform policy: %v", err)
+		}
+
+		h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+
+		dstAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: udpPort}
+		senderConn, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0}, dstAddr)
+		if err != nil {
+			t.Fatalf("failed to dial UDP listener: %v", err)
+		}
+		defer senderConn.Close()
+		senderPort := senderConn.LocalAddr().(*net.UDPAddr).Port
+
+		type testPacket struct {
+			wire     []byte
+			wantBody string
+		}
+		packets := []testPacket{
+			{
+				wire:     []byte("<134>1 2026-12-09T12:00:00Z host app - - - hello spaces  \r\n"),
+				wantBody: "<134>1 2026-12-09T12:00:00Z host app - - - hello spaces  ",
+			},
+			{
+				wire:     []byte("  line1\nline2  \r\n"),
+				wantBody: "  line1\nline2  ",
+			},
+			{
+				wire:     []byte("ctrl-trimmed\t\x00\r\n"),
+				wantBody: "ctrl-trimmed",
+			},
+			{
+				wire:     []byte{'b', 'a', 'd', 0xff, 'u', 't', 'f', '8', '\n'},
+				wantBody: "bad\ufffdutf8",
+			},
+		}
+
+		sendAll := func() {
+			for _, pkt := range packets {
+				if _, writeErr := senderConn.Write(pkt.wire); writeErr != nil {
+					t.Fatalf("failed to send UDP datagram: %v", writeErr)
+				}
+			}
+		}
+
+		// Allow udplog receiver to finish binding, then retry sending until all 3 bodies arrive.
+		time.Sleep(300 * time.Millisecond)
+		sendAll()
+
+		deadline := time.Now().Add(10 * time.Second)
+		foundByBody := make(map[string]plog.LogRecord)
+		for time.Now().Before(deadline) {
+			for _, ld := range h.selfMockSrv.CollectedLogs() {
+				for i := 0; i < ld.ResourceLogs().Len(); i++ {
+					rl := ld.ResourceLogs().At(i)
+					for j := 0; j < rl.ScopeLogs().Len(); j++ {
+						sl := rl.ScopeLogs().At(j)
+						for k := 0; k < sl.LogRecords().Len(); k++ {
+							lr := sl.LogRecords().At(k)
+							body := lr.Body().Str()
+							for _, pkt := range packets {
+								if body == pkt.wantBody {
+									if _, exists := foundByBody[body]; !exists {
+										cloned := plog.NewLogRecord()
+										lr.CopyTo(cloned)
+										foundByBody[body] = cloned
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			if len(foundByBody) == len(packets) {
+				break
+			}
+			sendAll()
+			time.Sleep(200 * time.Millisecond)
+		}
+
+		h.col.shutdown(t)
+
+		forbiddenAttrs := []string{
+			"net.transport",
+			"net.host.ip",
+			"net.host.port",
+			"net.host.name",
+			"net.peer.ip",
+			"net.peer.port",
+			"net.peer.name",
+			"server.port",
+			"server.address",
+			"client.port",
+			"client.address",
+		}
+
+		for _, pkt := range packets {
+			lr, ok := foundByBody[pkt.wantBody]
+			if !ok {
+				t.Fatalf("expected UDP log body %q not received (got %d/%d).\ncollector logs:\n%s",
+					pkt.wantBody, len(foundByBody), len(packets), h.col.logs())
+			}
+
+			// Verify LogRecord body, timestamp, and severity contract.
+			if lr.Body().Type() != pcommon.ValueTypeStr || lr.Body().Str() != pkt.wantBody {
+				t.Errorf("body mismatch: got (%v, %q), want (Str, %q)", lr.Body().Type(), lr.Body().Str(), pkt.wantBody)
+			}
+			if lr.ObservedTimestamp() == 0 {
+				t.Errorf("expected ObservedTimestamp to be set for %q", pkt.wantBody)
+			}
+			if lr.Timestamp() != 0 {
+				t.Errorf("expected Timestamp to be unset (0), got %v", lr.Timestamp())
+			}
+			if lr.SeverityNumber() != plog.SeverityNumberUnspecified || lr.SeverityText() != "" {
+				t.Errorf("expected Severity to be unset, got (%v, %q)", lr.SeverityNumber(), lr.SeverityText())
+			}
+
+			// Verify normalized socket network attributes and types.
+			attrs := lr.Attributes()
+			checkStrAttr := func(key, want string) {
+				v, exists := attrs.Get(key)
+				if !exists {
+					t.Errorf("missing attribute %q (want %q)", key, want)
+					return
+				}
+				if v.Type() != pcommon.ValueTypeStr || v.Str() != want {
+					t.Errorf("attribute %q mismatch: type=%v val=%q, want (Str, %q)", key, v.Type(), v.AsString(), want)
+				}
+			}
+			checkIntAttr := func(key string, want int64) {
+				v, exists := attrs.Get(key)
+				if !exists {
+					t.Errorf("missing attribute %q (want int %d)", key, want)
+					return
+				}
+				if v.Type() != pcommon.ValueTypeInt || v.Int() != want {
+					t.Errorf("attribute %q mismatch: type=%v val=%q, want (Int, %d)", key, v.Type(), v.AsString(), want)
+				}
+			}
+			checkStrAttr("network.transport", "udp")
+			checkStrAttr("network.local.address", "127.0.0.1")
+			checkIntAttr("network.local.port", int64(udpPort))
+			checkStrAttr("network.peer.address", "127.0.0.1")
+			checkIntAttr("network.peer.port", int64(senderPort))
+			checkStrAttr("matched.udp.port", "yes")
+
+			// Verify no deprecated net.* or legacy server.*/client.* attributes leaked.
+			for _, forbidden := range forbiddenAttrs {
+				if v, exists := attrs.Get(forbidden); exists {
+					t.Errorf("unexpected attribute %q=%q leaked on UDP log record", forbidden, v.AsString())
+				}
+			}
+		}
+	}
+
+	t.Run("default_legacy_stanza_attributes", func(t *testing.T) {
+		runSubtest(t, false)
+	})
+	t.Run("stable_stanza_feature_gate_enabled", func(t *testing.T) {
+		runSubtest(t, true)
+	})
+	t.Run("wildcard_dual_stack_subsumption", func(t *testing.T) {
+		tempDir := t.TempDir()
+		policiesDir := filepath.Join(tempDir, "policies")
+		if err := os.MkdirAll(policiesDir, 0755); err != nil {
+			t.Fatalf("failed to create policies directory: %v", err)
+		}
+
+		udpPort := allocateEphemeralPorts(t, 1)[0]
+
+		// Combining 0.0.0.0:P with [::1]:P on a dual-stack host must consolidate
+		// into a single [::]:P listener without triggering EADDRINUSE.
+		pV4Wild := fmt.Sprintf(`{"type": "udp_log_source", "id": "udp-v4-wild", "listen_address": "0.0.0.0:%d"}`, udpPort)
+		pV6Loop := fmt.Sprintf(`{"type": "udp_log_source", "id": "udp-v6-loop", "listen_address": "[::1]:%d"}`, udpPort)
+		if err := os.WriteFile(filepath.Join(policiesDir, "01-v4-wild.json"), []byte(pV4Wild), 0644); err != nil {
+			t.Fatalf("failed to write v4 wildcard policy: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(policiesDir, "02-v6-loop.json"), []byte(pV6Loop), 0644); err != nil {
+			t.Fatalf("failed to write v6 loopback policy: %v", err)
+		}
+
+		h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+
+		senderConn, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0}, &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: udpPort})
+		if err != nil {
+			t.Fatalf("failed to dial UDP4 listener: %v", err)
+		}
+		defer senderConn.Close()
+
+		const wantBody = "wildcard dual-stack datagram"
+		time.Sleep(300 * time.Millisecond)
+		if _, err := senderConn.Write([]byte(wantBody + "\n")); err != nil {
+			t.Fatalf("failed to write UDP4 datagram: %v", err)
+		}
+
+		deadline := time.Now().Add(10 * time.Second)
+		found := false
+		for time.Now().Before(deadline) && !found {
+			for _, ld := range h.selfMockSrv.CollectedLogs() {
+				for i := 0; i < ld.ResourceLogs().Len(); i++ {
+					rl := ld.ResourceLogs().At(i)
+					for j := 0; j < rl.ScopeLogs().Len(); j++ {
+						sl := rl.ScopeLogs().At(j)
+						for k := 0; k < sl.LogRecords().Len(); k++ {
+							lr := sl.LogRecords().At(k)
+							if lr.Body().Str() == wantBody {
+								if portVal, ok := lr.Attributes().Get("network.local.port"); ok && portVal.Type() == pcommon.ValueTypeInt && portVal.Int() == int64(udpPort) {
+									found = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if !found {
+				_, _ = senderConn.Write([]byte(wantBody + "\n"))
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+
+		h.col.shutdown(t)
+
+		if !found {
+			t.Fatalf("expected dual-stack wildcard log %q not received.\ncollector logs:\n%s", wantBody, h.col.logs())
+		}
+	})
 }
 
 // TestPolicy_SecOpsPayloadCategorization_EnvResourceDetection verifies that setting

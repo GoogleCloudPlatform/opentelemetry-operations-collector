@@ -34,6 +34,7 @@ import (
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/event"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
+	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/udplogsource"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/windowseventlogsource"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension"
 	"github.com/stretchr/testify/assert"
@@ -3569,4 +3570,204 @@ func TestRetrieve_EscapesDollarSignsForConfmapResolver(t *testing.T) {
 	assert.Equal(t, "v2-pa$$word-${env:VER2}", resolvedConf2.Get("receivers::otlp/dollar_src::version"))
 	assert.Equal(t, "pa$$word", resolvedConf2.Get("receivers::otlp/dollar_src::password"))
 	assert.Equal(t, "${env:SECRET_ENDPOINT}", resolvedConf2.Get("receivers::otlp/dollar_src::endpoint_env"))
+}
+
+func TestRetrieve_ActivePolicySetWithUdpLogSource(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	p := createProvider()
+
+	pol, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-syslog",
+		ListenAddress: "127.0.0.1:1514",
+	})
+	require.NoError(t, err)
+
+	ps := &googlepolicy.PolicySet{
+		RevisionID: "rev-udp-source",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"udp-syslog": {PolicyObj: pol},
+		},
+	}
+	googlepolicy.SetActivePolicySet(ps)
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	recName, err := udplogsource.SanitizeListenAddress("127.0.0.1:1514")
+	require.NoError(t, err)
+	recID := udplogsource.ReceiverType + "/" + recName
+
+	assert.True(t, conf.IsSet("receivers::"+recID))
+	assert.Equal(t, "127.0.0.1:1514", conf.Get("receivers::"+recID+"::listen_address"))
+	assert.Equal(t, true, conf.Get("receivers::"+recID+"::one_log_per_packet"))
+	assert.Equal(t, true, conf.Get("receivers::"+recID+"::add_attributes"))
+	assert.Equal(t, false, conf.Get("receivers::"+recID+"::resolve_names"))
+	assert.NotEmpty(t, conf.Get("receivers::"+recID+"::operators"))
+
+	receivers := conf.Get("service::pipelines::logs/googlecontrolplane::receivers")
+	assert.Contains(t, receivers, "nop/googlecontrolplane")
+	assert.Contains(t, receivers, recID)
+
+	processors := conf.Get("service::pipelines::logs/googlecontrolplane::processors")
+	assert.Contains(t, processors, "resourcedetection/googlecontrolplane")
+	assert.Contains(t, processors, "transform/googlecontrolplane")
+	assert.Contains(t, processors, "googlepolicy")
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithUdpLogSource_MultiPolicyConsolidation(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	p := createProvider()
+
+	polLoopback, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-1",
+		ListenAddress: "127.0.0.1:1514",
+	})
+	require.NoError(t, err)
+
+	polMappedDup, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-2",
+		ListenAddress: "[::ffff:127.0.0.1]:1514",
+	})
+	require.NoError(t, err)
+
+	polSubsumedV4, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-3",
+		ListenAddress: "127.0.0.1:5514",
+	})
+	require.NoError(t, err)
+
+	polWildcardV4, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-4",
+		ListenAddress: "0.0.0.0:5514",
+	})
+	require.NoError(t, err)
+
+	polWildcardV6, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-5",
+		ListenAddress: "[::]:6514",
+	})
+	require.NoError(t, err)
+
+	polSubsumedByV6, err := udplogsource.NewPolicyFromProto(&policyv1.UdpLogSourcePolicy{
+		Id:            "udp-6",
+		ListenAddress: "127.0.0.1:6514",
+	})
+	require.NoError(t, err)
+
+	ps := &googlepolicy.PolicySet{
+		RevisionID: "rev-udp-consolidation",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"udp-1": {PolicyObj: polLoopback},
+			"udp-2": {PolicyObj: polMappedDup},
+			"udp-3": {PolicyObj: polSubsumedV4},
+			"udp-4": {PolicyObj: polWildcardV4},
+			"udp-5": {PolicyObj: polWildcardV6},
+			"udp-6": {PolicyObj: polSubsumedByV6},
+		},
+	}
+	googlepolicy.SetActivePolicySet(ps)
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	name1514, err := udplogsource.SanitizeListenAddress("127.0.0.1:1514")
+	require.NoError(t, err)
+	name5514, err := udplogsource.SanitizeListenAddress("0.0.0.0:5514")
+	require.NoError(t, err)
+	nameSubsumed5514, err := udplogsource.SanitizeListenAddress("127.0.0.1:5514")
+	require.NoError(t, err)
+	name6514, err := udplogsource.SanitizeListenAddress("[::]:6514")
+	require.NoError(t, err)
+	nameSubsumed6514, err := udplogsource.SanitizeListenAddress("127.0.0.1:6514")
+	require.NoError(t, err)
+
+	rec1514 := udplogsource.ReceiverType + "/" + name1514
+	rec5514 := udplogsource.ReceiverType + "/" + name5514
+	rec6514 := udplogsource.ReceiverType + "/" + name6514
+
+	assert.True(t, conf.IsSet("receivers::"+rec1514))
+	assert.True(t, conf.IsSet("receivers::"+rec5514))
+	assert.True(t, conf.IsSet("receivers::"+rec6514))
+	assert.False(t, conf.IsSet("receivers::"+udplogsource.ReceiverType+"/"+nameSubsumed5514))
+	assert.False(t, conf.IsSet("receivers::"+udplogsource.ReceiverType+"/"+nameSubsumed6514))
+
+	receivers := conf.Get("service::pipelines::logs/googlecontrolplane::receivers")
+	assert.ElementsMatch(t, []any{
+		"nop/googlecontrolplane",
+		rec1514,
+		rec5514,
+		rec6514,
+	}, receivers)
+
+	sub, err := conf.Sub("receivers")
+	require.NoError(t, err)
+	var recMap map[component.ID]any
+	require.NoError(t, sub.Unmarshal(&recMap))
+	assert.Contains(t, recMap, component.MustNewIDWithName(udplogsource.ReceiverType, name1514))
+	assert.Contains(t, recMap, component.MustNewIDWithName(udplogsource.ReceiverType, name5514))
+	assert.Contains(t, recMap, component.MustNewIDWithName(udplogsource.ReceiverType, name6514))
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithUdpLogSource_FaultIsolation(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+	logger := zap.New(obsCore)
+	p := createProviderWithLogger(logger)
+
+	ps, loadErr := googlepolicy.MakePolicySetFromProtos(
+		"projects/p/locations/l/policySets/ps",
+		"rev-udp-fault-isolation",
+		[]proto.Message{
+			&policyv1.UdpLogSourcePolicy{Id: "udp-valid", ListenAddress: "127.0.0.1:1514"},
+			&policyv1.UdpLogSourcePolicy{Id: "udp-invalid", ListenAddress: "localhost:1514"},
+		},
+	)
+	require.Error(t, loadErr)
+	require.NotNil(t, ps)
+
+	googlepolicy.SetActivePolicySet(ps)
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	name1514, err := udplogsource.SanitizeListenAddress("127.0.0.1:1514")
+	require.NoError(t, err)
+	rec1514 := udplogsource.ReceiverType + "/" + name1514
+
+	assert.True(t, conf.IsSet("receivers::"+rec1514))
+	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::receivers"), rec1514)
+	assert.NotEmpty(t, recordedLogs.All())
+
+	assert.NoError(t, p.Shutdown(context.Background()))
 }

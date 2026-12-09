@@ -245,6 +245,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiv
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver v0.166.0/go.mod h1:aakGKAN/U99HEQul4JckopT4a3DGIJdrzrSPbewovLI=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.166.0 h1:rdiGQGJ8Bi4Te4/U8OedRIJ7ZSwDe0ZSTBtRsW5RDIk=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.166.0/go.mod h1:M1ljxGXF1cWOSXT/UM826yFOnrL3GvUxjwqf9rYHhKQ=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.166.0 h1:GMSNmRTZcdDDlYH6KL7FWQdyrcAVSzYZ73Lsl7EqozA=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.166.0/go.mod h1:vQ+z+lPFNZI++H/EY+Rf2fPHqMSKa1WjYwyX2aVYF0w=
 github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8Oi/yOhh5U=
 github.com/opencontainers/go-digest v1.0.0/go.mod h1:0JzlMkj0TRzQZfJkVvzbP0HBR3IKzErnv2BNG4W4MAM=
 github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJwooC2xJA040=

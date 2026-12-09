@@ -71,6 +71,9 @@ const (
 //     TraceSamplingPolicy instances match a span (on the same collector or across
 //     multiple hops), the effective sampling rate for that span is `min(p_i)`
 //     across all matching policies.
+//   - Post-Transform Evaluation Order: `TraceSamplingPolicy` rules run after
+//     Pass 2 `TraceFilterPolicy` against surviving post-transform spans (after
+//     `TraceTransformPolicy` stages finish).
 type TraceSamplingPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Unique identifier for the policy within its configuration scope.

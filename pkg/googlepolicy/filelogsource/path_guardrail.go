@@ -29,7 +29,9 @@ var (
 
 // validateIncludePattern validates that a pattern is non-empty, non-whitespace,
 // and uses only simple `*`, `**`, and `?` wildcards (without `[...]` character
-// classes, `{a,b}` brace alternation, or POSIX `\` glob escapes).
+// classes, `{a,b}` brace alternation, leading `//` prefixes, Windows UNC paths,
+// or POSIX `\` glob escapes). Backslashes are permitted only as path separators
+// in Windows drive-letter paths (e.g. `C:\...`).
 func validateIncludePattern(pattern string) error {
 	if strings.TrimSpace(pattern) == "" {
 		return ErrEmptyIncludePattern
@@ -41,6 +43,9 @@ func validateIncludePattern(pattern string) error {
 }
 
 func hasValidGlobSyntax(pattern string) bool {
+	if strings.HasPrefix(pattern, "//") {
+		return false
+	}
 	if strings.ContainsAny(pattern, "[]{}") {
 		return false
 	}

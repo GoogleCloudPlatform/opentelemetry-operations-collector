@@ -28,7 +28,7 @@ processors:
     limit_percentage: 65
     spike_limit_percentage: 20
 
-  # The resourcedetection processor is configured to detect GCP resources.
+  # The resource_detection processor is configured to detect GCP resources.
   # Resource attributes that represent the GCP resource the collector is
   # running on will be attached to all telemetry that goes through this
   # processor.
@@ -36,43 +36,61 @@ processors:
   # Docs:
   # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/resourcedetectionprocessor
   # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/resourcedetectionprocessor#gcp-metadata
-  resourcedetection:
+  resource_detection:
     detectors: [gcp]
     timeout: 10s
 
-  # The resource/gcp_project_id processor sets the GCP project ID attribute on telemetry data exported via OTLP.
+  # The transform/gcp_project_id processor sets the gcp.project_id resource attribute
+  # required by the Cloud Telemetry API. It preserves any non-empty gcp.project_id
+  # already present on incoming telemetry, uses GOOGLE_CLOUD_PROJECT when set, and
+  # otherwise falls back to cloud.account.id detected by resource_detection.
   #
   # Docs:
-  # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/resourceprocessor
-  resource/gcp_project_id:
-    attributes:
-    - action: insert
-      key: gcp.project_id
-      value: ${GOOGLE_CLOUD_PROJECT}
+  # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/transformprocessor
+  transform/gcp_project_id:
+    error_mode: ignore
+    log_statements:
+    - context: resource
+      statements:
+      - set(resource.attributes["gcp.project_id"], "${env:GOOGLE_CLOUD_PROJECT:-}") where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and "${env:GOOGLE_CLOUD_PROJECT:-}" != ""
+      - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and resource.attributes["cloud.account.id"] != nil and resource.attributes["cloud.account.id"] != ""
+    metric_statements:
+    - context: resource
+      statements:
+      - set(resource.attributes["gcp.project_id"], "${env:GOOGLE_CLOUD_PROJECT:-}") where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and "${env:GOOGLE_CLOUD_PROJECT:-}" != ""
+      - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and resource.attributes["cloud.account.id"] != nil and resource.attributes["cloud.account.id"] != ""
+    trace_statements:
+    - context: resource
+      statements:
+      - set(resource.attributes["gcp.project_id"], "${env:GOOGLE_CLOUD_PROJECT:-}") where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and "${env:GOOGLE_CLOUD_PROJECT:-}" != ""
+      - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where (resource.attributes["gcp.project_id"] == nil or resource.attributes["gcp.project_id"] == "") and resource.attributes["cloud.account.id"] != nil and resource.attributes["cloud.account.id"] != ""
 
-  # The metricstarttime processor sets start time on delta metrics for OTLP export.
+  # The metric_start_time processor sets start time on delta metrics for OTLP export.
   #
   # Docs:
   # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/metricstarttimeprocessor
-  metricstarttime:
+  metric_start_time:
     strategy: subtract_initial_point
 
+  # The transform/collision processor renames metric datapoint attributes that collide
+  # with Cloud Monitoring monitored resource labels by prefixing them with exported_.
   transform/collision:
+    error_mode: ignore
     metric_statements:
     - context: datapoint
       statements:
-      - set(attributes["exported_location"], attributes["location"])
-      - delete_key(attributes, "location")
-      - set(attributes["exported_cluster"], attributes["cluster"])
-      - delete_key(attributes, "cluster")
-      - set(attributes["exported_namespace"], attributes["namespace"])
-      - delete_key(attributes, "namespace")
-      - set(attributes["exported_job"], attributes["job"])
-      - delete_key(attributes, "job")
-      - set(attributes["exported_instance"], attributes["instance"])
-      - delete_key(attributes, "instance")
-      - set(attributes["exported_project_id"], attributes["project_id"])
-      - delete_key(attributes, "project_id")
+      - set(datapoint.attributes["exported_location"], datapoint.attributes["location"]) where datapoint.attributes["location"] != nil
+      - delete_key(datapoint.attributes, "location")
+      - set(datapoint.attributes["exported_cluster"], datapoint.attributes["cluster"]) where datapoint.attributes["cluster"] != nil
+      - delete_key(datapoint.attributes, "cluster")
+      - set(datapoint.attributes["exported_namespace"], datapoint.attributes["namespace"]) where datapoint.attributes["namespace"] != nil
+      - delete_key(datapoint.attributes, "namespace")
+      - set(datapoint.attributes["exported_job"], datapoint.attributes["job"]) where datapoint.attributes["job"] != nil
+      - delete_key(datapoint.attributes, "job")
+      - set(datapoint.attributes["exported_instance"], datapoint.attributes["instance"]) where datapoint.attributes["instance"] != nil
+      - delete_key(datapoint.attributes, "instance")
+      - set(datapoint.attributes["exported_project_id"], datapoint.attributes["project_id"]) where datapoint.attributes["project_id"] != nil
+      - delete_key(datapoint.attributes, "project_id")
 
   # For each Prometheus unknown-typed metric, which is a gauge, create a counter that is an exact copy of this metric.
   # The GCP OTLP endpoint will add appropriate suffixes for the counter and gauge.
@@ -90,17 +108,17 @@ processors:
     log_statements:
     - context: log
       statements:
-      - set(attributes["instrumentation_source"], instrumentation_scope.name) where instrumentation_scope.name != ""
-      - set(attributes["instrumentation_version"], instrumentation_scope.version) where instrumentation_scope.version != ""
+      - set(log.attributes["instrumentation_source"], instrumentation_scope.name) where instrumentation_scope.name != ""
+      - set(log.attributes["instrumentation_version"], instrumentation_scope.version) where instrumentation_scope.version != ""
 
   transform/otlp_grpc/copy_service_resource_labels:
     error_mode: ignore
     log_statements:
     - context: log
       statements:
-      - set(attributes["service.name"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
-      - set(attributes["service.namespace"], resource.attributes["service.namespace"]) where resource.attributes["service.namespace"] != nil
-      - set(attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil
+      - set(log.attributes["service.name"], resource.attributes["service.name"]) where resource.attributes["service.name"] != nil
+      - set(log.attributes["service.namespace"], resource.attributes["service.namespace"]) where resource.attributes["service.namespace"] != nil
+      - set(log.attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil
 
 exporters:
   # Dedicated OTLP gRPC exporters are configured per signal (logs, metrics, traces)
@@ -122,7 +140,7 @@ exporters:
     endpoint: telemetry.googleapis.com:443
     balancer_name: pick_first
     auth:
-      authenticator: googleclientauth
+      authenticator: google_client_auth
     sending_queue:
       enabled: true
       sizer: bytes
@@ -139,7 +157,7 @@ exporters:
     endpoint: telemetry.googleapis.com:443
     balancer_name: pick_first
     auth:
-      authenticator: googleclientauth
+      authenticator: google_client_auth
     sending_queue:
       enabled: true
       sizer: bytes
@@ -156,7 +174,7 @@ exporters:
     endpoint: telemetry.googleapis.com:443
     balancer_name: pick_first
     auth:
-      authenticator: googleclientauth
+      authenticator: google_client_auth
     sending_queue:
       enabled: true
       sizer: bytes
@@ -182,19 +200,19 @@ extensions:
   # https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/extension/healthcheckextension
   health_check:
     endpoint: 0.0.0.0:13133
-  googleclientauth:
+  google_client_auth:
 
 service:
   extensions:
   - health_check
-  - googleclientauth
+  - google_client_auth
   pipelines:
     logs:
       receivers:
       - otlp
       processors:
-      - resourcedetection
-      - resource/gcp_project_id
+      - resource_detection
+      - transform/gcp_project_id
       - transform/otlp_grpc/preserve_instrumentation_source_version
       - transform/otlp_grpc/copy_service_resource_labels
       - memory_limiter
@@ -204,11 +222,11 @@ service:
       receivers:
       - otlp
       processors:
-      - resourcedetection
-      - resource/gcp_project_id
+      - resource_detection
+      - transform/gcp_project_id
       - transform/collision
       - transform/prometheus_unknown_types
-      - metricstarttime
+      - metric_start_time
       - memory_limiter
       exporters:
       - otlp_grpc/metrics
@@ -216,8 +234,8 @@ service:
       receivers:
       - otlp
       processors:
-      - resourcedetection
-      - resource/gcp_project_id
+      - resource_detection
+      - transform/gcp_project_id
       - memory_limiter
       exporters:
       - otlp_grpc/traces

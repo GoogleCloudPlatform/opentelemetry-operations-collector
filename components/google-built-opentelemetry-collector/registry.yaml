@@ -43,6 +43,11 @@ providers:
     gomod: github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider v0.0.0
     path: "../components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider"
 
+converters:
+  googlecontrolplane:
+    gomod: github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter v0.0.0
+    path: "../components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter"
+
 telemetry:
   inprocess:
     gomod: github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/telemetry/inprocesstelemetry v0.0.0

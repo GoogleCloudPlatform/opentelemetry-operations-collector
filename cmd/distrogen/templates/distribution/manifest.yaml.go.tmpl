@@ -26,11 +26,15 @@ connectors:
 {{ .Connectors.RenderOCBComponents }}
 providers:
 {{ .Providers.RenderOCBComponents }}
+{{- if .Converters }}
+converters:
+{{ .Converters.RenderOCBComponents }}
+{{- end }}
 {{- with .RenderOCBTelemetry }}
 {{ . }}
 {{- end }}
 replaces:
-{{ template "localReplaces" .Receivers }}{{ template "localReplaces" .Processors }}{{ template "localReplaces" .Exporters }}{{ template "localReplaces" .Extensions }}{{ template "localReplaces" .Connectors }}{{ template "localReplaces" .Providers }}{{ with .Telemetry }}{{ if .Path }}- {{ .GoMod.URL }} => ../{{ .Path }}
+{{ template "localReplaces" .Receivers }}{{ template "localReplaces" .Processors }}{{ template "localReplaces" .Exporters }}{{ template "localReplaces" .Extensions }}{{ template "localReplaces" .Connectors }}{{ template "localReplaces" .Providers }}{{ template "localReplaces" .Converters }}{{ with .Telemetry }}{{ if .Path }}- {{ .GoMod.URL }} => ../{{ .Path }}
 {{ end }}{{ end }}{{ .Replaces.Render }}
 {{- if .BuildTagsList }}
 build:

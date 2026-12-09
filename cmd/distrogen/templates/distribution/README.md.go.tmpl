@@ -50,4 +50,12 @@
 | -------------- | ------------- |
 {{ range $name, $component := .Providers -}}
 | {{ $name }} | [docs]({{ $component.RenderDocsURL }}) |
-{{ end }}
+{{ end }}{{- if .Converters }}
+
+## Converters
+
+| Component Name | Documentation |
+| -------------- | ------------- |
+{{ range $name, $component := .Converters -}}
+| {{ $name }} | [docs]({{ $component.RenderDocsURL }}) |
+{{ end }}{{- end }}

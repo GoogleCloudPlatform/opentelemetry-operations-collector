@@ -60,3 +60,33 @@ func TestComponentGenerator(t *testing.T) {
 	expectedGoVersion := "go 1.23"
 	assert.Assert(t, strings.Contains(string(content), expectedGoVersion), "expected %q in go.mod, got %q", expectedGoVersion, string(content))
 }
+
+func TestComponentGenerator_Converter(t *testing.T) {
+	oldWD, err := os.Getwd()
+	assert.NilError(t, err)
+
+	tempDir := t.TempDir()
+	assert.NilError(t, os.Chdir(tempDir))
+	t.Cleanup(func() {
+		assert.NilError(t, os.Chdir(oldWD))
+	})
+
+	spec := &DistributionSpec{
+		Name:                "test-collector",
+		Module:              "github.com/example/test-collector",
+		GoVersion:           "1.26.0",
+		ComponentModuleBase: "github.com/example/test-collector/components",
+	}
+
+	g, err := NewComponentGenerator(spec, Converter, "my")
+	assert.NilError(t, err)
+	assert.Equal(t, g.Path, filepath.Join("components", "converter", "myconverter"))
+
+	assert.NilError(t, g.Generate())
+
+	reg, err := LoadRegistry(componentRegistryPath)
+	assert.NilError(t, err)
+	assert.Assert(t, reg.Converters["my"] != nil)
+	assert.Equal(t, reg.Converters["my"].GoMod.URL, "github.com/example/test-collector/components/converter/myconverter")
+	assert.Equal(t, reg.Converters["my"].Path, "../"+g.Path)
+}

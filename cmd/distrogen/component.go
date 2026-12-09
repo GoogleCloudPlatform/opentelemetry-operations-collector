@@ -58,6 +58,8 @@ func NewComponentGenerator(spec *DistributionSpec, componentType ComponentType, 
 	case Extension:
 		fallthrough
 	case Provider:
+		fallthrough
+	case Converter:
 		g.Path = filepath.Join(
 			"components",
 			string(componentType),

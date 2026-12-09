@@ -41,6 +41,7 @@ const (
 	Connector ComponentType = "connector"
 	Extension ComponentType = "extension"
 	Provider  ComponentType = "provider"
+	Converter ComponentType = "converter"
 )
 
 // Registry is a collection of components that can be used in
@@ -52,6 +53,7 @@ type Registry struct {
 	Connectors RegistryComponents `yaml:"connectors"`
 	Extensions RegistryComponents `yaml:"extensions"`
 	Providers  RegistryComponents `yaml:"providers"`
+	Converters RegistryComponents `yaml:"converters,omitempty"`
 	// Telemetry contains telemetry.Factory modules (the Collector's internal
 	// telemetry provider). A distribution may select at most one.
 	Telemetry RegistryComponents `yaml:"telemetry,omitempty"`
@@ -74,6 +76,7 @@ func NewRegistry() *Registry {
 		Connectors: RegistryComponents{},
 		Extensions: RegistryComponents{},
 		Providers:  RegistryComponents{},
+		Converters: RegistryComponents{},
 		Telemetry:  RegistryComponents{},
 	}
 }
@@ -106,6 +109,10 @@ func (r *Registry) Merge(r2 *Registry) {
 	mapMerge(r.Connectors, r2.Connectors)
 	mapMerge(r.Extensions, r2.Extensions)
 	mapMerge(r.Providers, r2.Providers)
+	if r.Converters == nil {
+		r.Converters = RegistryComponents{}
+	}
+	mapMerge(r.Converters, r2.Converters)
 	if r.Telemetry == nil {
 		r.Telemetry = RegistryComponents{}
 	}
@@ -126,6 +133,11 @@ func (r *Registry) Add(componentType ComponentType, component *RegistryComponent
 		r.Extensions[component.Name] = component
 	case Provider:
 		r.Providers[component.Name] = component
+	case Converter:
+		if r.Converters == nil {
+			r.Converters = RegistryComponents{}
+		}
+		r.Converters[component.Name] = component
 	}
 }
 

@@ -332,6 +332,7 @@ type DistributionComponents struct {
 	Connectors []string `yaml:"connectors,omitempty"`
 	Extensions []string `yaml:"extensions,omitempty"`
 	Providers  []string `yaml:"providers,omitempty"`
+	Converters []string `yaml:"converters,omitempty"`
 	// Telemetry is the name of the telemetry.Factory registry entry to use for
 	// the Collector's internal telemetry. When empty, OCB's default
 	// (otelconftelemetry) is used.
@@ -609,6 +610,7 @@ type TemplateContext struct {
 	Extensions RegistryComponents
 	Connectors RegistryComponents
 	Providers  RegistryComponents
+	Converters RegistryComponents
 	Telemetry  *RegistryComponent
 
 	SystemdServiceName  string
@@ -647,6 +649,8 @@ func NewTemplateContextFromSpec(spec *DistributionSpec, registry *Registry) (*Te
 	context.Extensions, err = registry.Extensions.LoadAllComponents(spec.Components.Extensions, otelVersion)
 	mapMerge(errs, err)
 	context.Providers, err = registry.Providers.LoadAllComponents(spec.Components.Providers, otelVersion)
+	mapMerge(errs, err)
+	context.Converters, err = registry.Converters.LoadAllComponents(spec.Components.Converters, otelVersion)
 	mapMerge(errs, err)
 	if name := spec.Components.Telemetry; name != "" {
 		telemetry, terr := registry.Telemetry.LoadComponent(name, otelVersion)

@@ -157,6 +157,9 @@ components:
     - secretsmanager
     - googlecontrolplane
 
+  converters:
+    - googlecontrolplane
+
   telemetry: inprocess
 
 replaces:

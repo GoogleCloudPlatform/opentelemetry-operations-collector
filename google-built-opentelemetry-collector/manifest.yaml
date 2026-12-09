@@ -134,6 +134,10 @@ providers:
 - gomod: go.opentelemetry.io/collector/confmap/provider/httpsprovider v1.72.0
 - gomod: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.72.0
 
+converters:
+- gomod: github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter v0.166.0
+  path: ../components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter
+
 telemetry:
     gomod: github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/telemetry/inprocesstelemetry v0.166.0
     path: ../components/google-built-opentelemetry-collector/telemetry/inprocesstelemetry
@@ -146,6 +150,7 @@ replaces:
 - github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/extension/healthagent => ../../components/google-built-opentelemetry-collector/extension/healthagent
 - github.com/open-telemetry/opentelemetry-collector-contrib/extension/oauth2clientauthextension => ../../components/google-built-opentelemetry-collector/extension/oauth2clientauthextension
 - github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider => ../../components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider
+- github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter => ../../components/google-built-opentelemetry-collector/converter/googlecontrolplaneconverter
 - github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/telemetry/inprocesstelemetry => ../../components/google-built-opentelemetry-collector/telemetry/inprocesstelemetry
 # Local dependency for googlecontrolplaneprovider
 - github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy => ../../pkg/googlepolicy

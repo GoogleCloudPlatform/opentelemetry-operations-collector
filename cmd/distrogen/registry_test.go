@@ -538,3 +538,46 @@ func TestNewTemplateContextFromSpec_Telemetry(t *testing.T) {
 	assert.Assert(t, ctx.Telemetry == nil)
 	assert.Equal(t, ctx.RenderOCBTelemetry(), "")
 }
+
+func TestRegistry_Converters(t *testing.T) {
+	t.Parallel()
+
+	t.Run("merge into nil converters map", func(t *testing.T) {
+		t.Parallel()
+		// Mirrors LoadEmbeddedRegistry(), where an omitted `converters:` block leaves Converters nil.
+		r1 := &Registry{}
+		r2 := NewRegistry()
+		r2.Add(Converter, &RegistryComponent{
+			Name:  "googlecontrolplane",
+			GoMod: &GoModuleID{URL: "github.com/example/converter/googlecontrolplaneconverter"},
+			Path:  "../components/converter/googlecontrolplaneconverter",
+		})
+
+		r1.Merge(r2)
+		assert.Assert(t, r1.Converters["googlecontrolplane"] != nil)
+		assert.Equal(t, r1.Converters["googlecontrolplane"].GoMod.URL, "github.com/example/converter/googlecontrolplaneconverter")
+	})
+
+	t.Run("load into template context", func(t *testing.T) {
+		t.Parallel()
+		registry := NewRegistry()
+		registry.Converters["custom"] = &RegistryComponent{
+			GoMod: &GoModuleID{URL: "github.com/example/converter/customconverter"},
+			Path:  "../components/converter/customconverter",
+		}
+		spec := &DistributionSpec{
+			OpenTelemetryVersion:        "0.166.0",
+			OpenTelemetryContribVersion: "0.166.0",
+			Components:                  &DistributionComponents{Converters: []string{"custom"}},
+		}
+
+		ctx, err := NewTemplateContextFromSpec(spec, registry)
+		assert.NilError(t, err)
+		assert.Equal(t, len(ctx.Converters), 1)
+		assert.Equal(t, ctx.Converters["custom"].GoMod.String(), "github.com/example/converter/customconverter v0.166.0")
+
+		spec.Components.Converters = []string{"missing"}
+		_, err = NewTemplateContextFromSpec(spec, registry)
+		assert.ErrorContains(t, err, "missing")
+	})
+}

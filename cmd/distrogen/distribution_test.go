@@ -352,6 +352,84 @@ func TestDistributionGenerate_LocalTelemetryReplace(t *testing.T) {
 	assert.Assert(t, strings.Contains(manifest, "replaces:\n- github.com/example/repo/components/telemetry/localtelemetry => ../../components/telemetry/localtelemetry\n"), "manifest missing unversioned local telemetry replace:\n%s", manifest)
 }
 
+func TestDistributionGenerate_LocalConverters(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name               string
+		converters         []string
+		expectManifestConv bool
+		expectReadmeConv   bool
+	}{
+		{
+			name:               "with local converter",
+			converters:         []string{"localconv"},
+			expectManifestConv: true,
+			expectReadmeConv:   true,
+		},
+		{
+			name:               "without converters",
+			converters:         nil,
+			expectManifestConv: false,
+			expectReadmeConv:   false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := NewRegistry()
+			registry.Converters["localconv"] = &RegistryComponent{
+				GoMod:   &GoModuleID{URL: "github.com/example/repo/components/converter/localconv"},
+				Path:    "../components/converter/localconv",
+				DocsURL: "https://example.com/localconv/README.md",
+			}
+
+			spec := &DistributionSpec{
+				Name:                        "test-distro",
+				BinaryName:                  "otelcol-test",
+				Version:                     "0.166.0",
+				OpenTelemetryVersion:        "0.166.0",
+				OpenTelemetryContribVersion: "0.166.0",
+				GoVersion:                   "1.26.11",
+				BuildContainer:              Debian,
+				OCBOutputDir:                permanentOCBDirname,
+				Components: &DistributionComponents{
+					Converters: tc.converters,
+				},
+			}
+
+			g, err := NewDistributionGenerator(spec, registry, true)
+			assert.NilError(t, err)
+			t.Cleanup(func() { g.Clean() })
+
+			assert.NilError(t, g.Generate())
+
+			manifestBytes, err := os.ReadFile(filepath.Join(g.GeneratePath, "manifest.yaml"))
+			assert.NilError(t, err)
+			manifest := string(manifestBytes)
+
+			readmeBytes, err := os.ReadFile(filepath.Join(g.GeneratePath, "README.md"))
+			assert.NilError(t, err)
+			readme := string(readmeBytes)
+
+			if tc.expectManifestConv {
+				assert.Assert(t, strings.Contains(manifest, "\nconverters:\n- gomod: github.com/example/repo/components/converter/localconv v0.166.0\n  path: ../components/converter/localconv\n"), "manifest missing converters stanza:\n%s", manifest)
+				assert.Assert(t, strings.Contains(manifest, "replaces:\n- github.com/example/repo/components/converter/localconv => ../../components/converter/localconv\n"), "manifest missing unversioned local converter replace:\n%s", manifest)
+			} else {
+				assert.Assert(t, !strings.Contains(manifest, "converters:"), "manifest should omit converters stanza when empty:\n%s", manifest)
+			}
+
+			if tc.expectReadmeConv {
+				assert.Assert(t, strings.Contains(readme, "## Converters\n\n| Component Name | Documentation |\n| -------------- | ------------- |\n| localconv | [docs](https://example.com/localconv/README.md) |\n"), "README missing Converters section:\n%s", readme)
+			} else {
+				assert.Assert(t, !strings.Contains(readme, "## Converters"), "README should omit Converters section when empty:\n%s", readme)
+			}
+		})
+	}
+}
+
 func TestSpecGoFIPS140(t *testing.T) {
 	testCases := []struct {
 		name               string

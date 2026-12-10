@@ -1,0 +1,38 @@
+resourceSpans:
+  - resource:
+      attributes:
+        - key: service.name
+          value:
+            stringValue: checkout-api
+    scopeSpans:
+      - scope:
+          name: otelhttp
+          version: 0.50.0
+        spans:
+          - traceId: "0102030405060708090a0b0c0d0e0f10"
+            spanId: "0102030405060708"
+            name: GET /checkout/42
+            kind: 2
+            startTimeUnixNano: "1700000000000000000"
+            endTimeUnixNano: "1700000001000000000"
+            attributes:
+              - key: legacy.url
+                value:
+                  stringValue: https://shop.example.com/checkout?token=secret123
+              - key: debug.raw_headers
+                value:
+                  stringValue: authorization=bearer-xyz
+            status:
+              code: 1
+          - traceId: "0102030405060708090a0b0c0d0e0f11"
+            spanId: "0102030405060709"
+            name: GET /internal/probe
+            kind: 2
+            startTimeUnixNano: "1700000002000000000"
+            endTimeUnixNano: "1700000003000000000"
+            attributes:
+              - key: legacy.route_class
+                value:
+                  stringValue: internal-drop
+            status:
+              code: 1

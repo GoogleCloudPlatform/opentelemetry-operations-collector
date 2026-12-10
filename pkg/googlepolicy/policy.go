@@ -264,6 +264,10 @@ type ConsolidatableSourcePolicy interface {
 // StorageExtensionID is the component ID for the persistent file storage extension.
 var StorageExtensionID = component.MustNewIDWithName("file_storage", "googlecontrolplane")
 
+// ContextKeyProjectID is the context key carrying the collector's resolved
+// alphanumeric GCP project ID during policy evaluation.
+const ContextKeyProjectID = "PROJECT_ID"
+
 // DestinationPolicy is an extended interface that any Destination policy
 // will implement.
 type DestinationPolicy interface {

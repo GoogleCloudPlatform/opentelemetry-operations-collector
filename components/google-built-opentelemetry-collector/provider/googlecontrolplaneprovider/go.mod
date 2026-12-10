@@ -25,6 +25,7 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension v0.166.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/collector/component v1.72.0
+	go.opentelemetry.io/collector/component/componenttest v0.166.0
 	go.opentelemetry.io/collector/config/configauth v1.72.0
 	go.opentelemetry.io/collector/config/configoptional v1.72.0
 	go.opentelemetry.io/collector/config/configstorage v0.166.0
@@ -32,6 +33,7 @@ require (
 	go.opentelemetry.io/collector/confmap v1.72.0
 	go.opentelemetry.io/collector/exporter/exporterhelper v0.166.0
 	go.opentelemetry.io/collector/exporter/otlpexporter v0.166.0
+	go.opentelemetry.io/collector/extension/extensiontest v0.166.0
 	go.opentelemetry.io/collector/featuregate v1.72.0
 	go.opentelemetry.io/collector/otelcol v0.166.0
 	go.opentelemetry.io/collector/pipeline v1.72.0
@@ -133,7 +135,6 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/collector/client v1.72.0 // indirect
 	go.opentelemetry.io/collector/component/componentstatus v0.166.0 // indirect
-	go.opentelemetry.io/collector/component/componenttest v0.166.0 // indirect
 	go.opentelemetry.io/collector/config/configcompression v1.72.0 // indirect
 	go.opentelemetry.io/collector/config/configgrpc v1.72.0 // indirect
 	go.opentelemetry.io/collector/config/confighttp v1.72.0 // indirect
@@ -159,7 +160,6 @@ require (
 	go.opentelemetry.io/collector/extension/extensionauth v1.72.0 // indirect
 	go.opentelemetry.io/collector/extension/extensioncapabilities v0.166.0 // indirect
 	go.opentelemetry.io/collector/extension/extensionmiddleware v0.166.0 // indirect
-	go.opentelemetry.io/collector/extension/extensiontest v0.166.0 // indirect
 	go.opentelemetry.io/collector/extension/xextension v0.166.0 // indirect
 	go.opentelemetry.io/collector/internal/componentalias v0.166.0 // indirect
 	go.opentelemetry.io/collector/internal/fanoutconsumer v0.166.0 // indirect

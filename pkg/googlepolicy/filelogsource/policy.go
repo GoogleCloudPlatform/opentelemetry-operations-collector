@@ -86,7 +86,7 @@ var (
 )
 
 // NewPolicyFromProto validates and compiles a FileLogSourcePolicy protobuf into a Policy.
-// Patterns in included_paths are normalized and deduplicated (preserving first-seen order).
+// Patterns in included_paths are normalized and deduplicated (preserving first-seen order and casing).
 func NewPolicyFromProto(pb *policyv1.FileLogSourcePolicy) (*Policy, error) {
 	if pb == nil {
 		return nil, ErrNilProto
@@ -183,6 +183,8 @@ func (p *Policy) TraceReceiverIDs() []component.ID {
 
 // Merge consolidates multiple FileLogSourcePolicies into a single Policy whose
 // include paths are the deduplicated, sorted set union of all include paths.
+// When Windows drive-letter paths differ only in case or path separator, the
+// first-seen casing is preserved.
 // If any policy is nil or fails validation, an error is returned.
 // If policies is empty, nil is returned.
 func Merge(policies ...*Policy) (*Policy, error) {
@@ -209,10 +211,10 @@ func Merge(policies ...*Policy) (*Policy, error) {
 			return nil, err
 		}
 		for _, inc := range pol.proto.GetIncludedPaths() {
-			canonical := normalizePattern(inc)
-			if !seen[canonical] {
-				seen[canonical] = true
-				mergedIncludes = append(mergedIncludes, canonical)
+			key := patternDedupeKey(inc)
+			if !seen[key] {
+				seen[key] = true
+				mergedIncludes = append(mergedIncludes, normalizePattern(inc))
 			}
 		}
 	}
@@ -254,13 +256,13 @@ func (p *Policy) Consolidate(policies []googlepolicy.SourcePolicy) (googlepolicy
 		typedPolicies = append(typedPolicies, pol)
 	}
 	if !hasSelf {
-		typedPolicies = append(typedPolicies, p)
+		typedPolicies = slices.Insert(typedPolicies, 0, p)
 	}
 	return Merge(typedPolicies...)
 }
 
 // IncludedPaths returns a deduplicated clone of the include patterns configured in the policy,
-// preserving first-seen order.
+// preserving first-seen order and casing.
 func (p *Policy) IncludedPaths() []string {
 	if p == nil || p.proto == nil {
 		return nil
@@ -272,10 +274,10 @@ func deduplicatePatterns(patterns []string) []string {
 	seen := make(map[string]bool, len(patterns))
 	result := make([]string, 0, len(patterns))
 	for _, pat := range patterns {
-		canonical := normalizePattern(pat)
-		if !seen[canonical] {
-			seen[canonical] = true
-			result = append(result, canonical)
+		key := patternDedupeKey(pat)
+		if !seen[key] {
+			seen[key] = true
+			result = append(result, normalizePattern(pat))
 		}
 	}
 	return result

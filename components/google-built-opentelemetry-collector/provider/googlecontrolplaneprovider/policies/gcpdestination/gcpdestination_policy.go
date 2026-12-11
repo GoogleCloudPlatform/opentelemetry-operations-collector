@@ -66,10 +66,19 @@ func (p *GCPDestinationPolicy) PolicyClass() googlepolicy.PolicyClass {
 	return googlepolicy.PolicyClassDestination
 }
 
-func (p *GCPDestinationPolicy) Evaluate(_ context.Context) (*confmap.Conf, error) {
+func (p *GCPDestinationPolicy) Evaluate(ctx context.Context) (*confmap.Conf, error) {
 	conf := &otelcol.Config{}
 	authenticator := googleclientauthextension.NewFactory().CreateDefaultConfig().(*googleclientauthextension.Config)
-	authenticator.Config.Project = p.ProjectID
+	// Fall back to the collector's resolved project ID when the destination
+	// policy does not specify one, so googleclientauth can start off-GCP
+	// without GOOGLE_CLOUD_PROJECT (for example with WIF credentials).
+	projectID := p.ProjectID
+	if projectID == "" && ctx != nil {
+		if v, ok := ctx.Value(googlepolicy.ContextKeyProjectID).(string); ok && v != "" {
+			projectID = v
+		}
+	}
+	authenticator.Config.Project = projectID
 	authType, _ := component.NewType("googleclientauth")
 	authID := component.NewIDWithName(authType, p.Name)
 

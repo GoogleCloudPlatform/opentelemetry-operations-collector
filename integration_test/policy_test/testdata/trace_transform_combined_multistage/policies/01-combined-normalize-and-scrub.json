@@ -1,0 +1,115 @@
+{
+  "type": "trace_transform",
+  "id": "combined-normalize-and-scrub",
+  "matchers": [
+    {
+      "target": {
+        "resource_attribute_path": {
+          "segments": [
+            "service.name"
+          ]
+        }
+      },
+      "predicate": {
+        "equality": {
+          "string_value": "checkout-api"
+        }
+      }
+    }
+  ],
+  "renamings": [
+    {
+      "source": {
+        "span_attribute_path": {
+          "segments": [
+            "legacy.url"
+          ]
+        }
+      },
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "http.url"
+          ]
+        }
+      },
+      "upsert_enabled": false
+    },
+    {
+      "source": {
+        "span_attribute_path": {
+          "segments": [
+            "legacy.route_class"
+          ]
+        }
+      },
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "route.class"
+          ]
+        }
+      },
+      "upsert_enabled": true
+    }
+  ],
+  "additions": [
+    {
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "http.url"
+          ]
+        }
+      },
+      "value": {
+        "string_value": "unknown"
+      },
+      "upsert_enabled": false
+    },
+    {
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "routing.tier"
+          ]
+        }
+      },
+      "value": {
+        "string_value": "standard"
+      },
+      "upsert_enabled": true
+    }
+  ],
+  "removals": [
+    {
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "debug.raw_headers"
+          ]
+        }
+      }
+    }
+  ],
+  "redactions": [
+    {
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "http.url"
+          ]
+        }
+      },
+      "regex": "\\?.*$",
+      "replacement": "?[REDACTED]"
+    },
+    {
+      "target": {
+        "record_field": "SPAN_RECORD_FIELD_NAME"
+      },
+      "regex": "\\d+",
+      "replacement": "[ID]"
+    }
+  ]
+}

@@ -196,6 +196,22 @@ type TraceFilterPolicyEvaluator interface {
 	FilterTrace(ctx TraceContext) FilterResult
 }
 
+// TraceTransformPolicyEvaluator is implemented by transformation policies that
+// modify surviving spans in-place (e.g., TraceTransformPolicy in
+// pkg/googlepolicy/tracetransform).
+//
+// Across a PolicySet, MatchesTrace is evaluated once per policy against the
+// pre-transform span before any stage mutates it, and TransformTraceStage is
+// then invoked across matching policies in global stage order
+// (TransformStageRename -> TransformStageAdd -> TransformStageRemove ->
+// TransformStageRedact) with ascending PolicyName() tie-breaking.
+type TraceTransformPolicyEvaluator interface {
+	TransformationPolicy
+	MatchesTrace(ctx TraceContext) bool
+	TransformTraceStage(stage TransformStage, ctx TraceContext) TransformResult
+	TransformTrace(ctx TraceContext) TransformResult
+}
+
 // TraceSamplingPolicyEvaluator is implemented by transformation policies that
 // evaluate trace sampling rules (e.g., TraceSamplingPolicy in
 // pkg/googlepolicy/tracesampling).
@@ -247,6 +263,10 @@ type ConsolidatableSourcePolicy interface {
 
 // StorageExtensionID is the component ID for the persistent file storage extension.
 var StorageExtensionID = component.MustNewIDWithName("file_storage", "googlecontrolplane")
+
+// ContextKeyProjectID is the context key carrying the collector's resolved
+// alphanumeric GCP project ID during policy evaluation.
+const ContextKeyProjectID = "PROJECT_ID"
 
 // DestinationPolicy is an extended interface that any Destination policy
 // will implement.

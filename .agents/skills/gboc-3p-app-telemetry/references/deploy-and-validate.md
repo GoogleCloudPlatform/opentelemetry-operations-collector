@@ -61,26 +61,62 @@ VM; `curl`.
 
 ## 2. Stage and validate the config (no service change)
 
+Do not overwrite `/etc/otelcol-google/config.yaml` or any existing staged
+config, environment file, or systemd drop-in. Check first and stop if any
+target path already exists; choose an unused filename instead (and use that
+exact name in all following steps, including cleanup in step 7):
+
 ```bash
-# A new file; do not overwrite /etc/otelcol-google/config.yaml.
-sudo install -o root -g root -m 0644 app.yaml /etc/otelcol-google/app.yaml
-sudo -u otelcol-google /usr/bin/otelcol-google validate --config=/etc/otelcol-google/app.yaml; echo "exit=$?"
+for path in \
+  /etc/otelcol-google/app.yaml \
+  /etc/otelcol-google/3p-app.env \
+  /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf; do
+  if sudo test -e "$path"; then
+    echo "STOP: $path already exists; pick an unused filename instead of overwriting." >&2
+  fi
+done
 ```
 
-If the config reads credentials (`postgresql.yaml`, `couchdb.yaml`), put them
-in a root-only environment file made from
-[collector.env.example](../examples/collector.env.example):
+Stage the config only when the target path does not exist, then validate it:
 
 ```bash
-sudo install -o root -g root -m 0600 3p-app.env /etc/otelcol-google/3p-app.env
+if sudo test -e /etc/otelcol-google/app.yaml; then
+  echo "STOP: /etc/otelcol-google/app.yaml already exists; pick an unused filename instead of overwriting." >&2
+else
+  sudo install -o root -g root -m 0644 app.yaml /etc/otelcol-google/app.yaml
+  sudo -u otelcol-google /usr/bin/otelcol-google validate --config=/etc/otelcol-google/app.yaml; echo "exit=$?"
+fi
 ```
 
-Validation does not contact the application, so placeholder values are enough
-to check the config. Without the variables it fails, naming what is missing
-(PostgreSQL: `missing username`; CouchDB: `no "username" specified in config`),
-which is the intended behaviour:
+Stage a root-only environment file made from
+[collector.env.example](../examples/collector.env.example) whenever the chosen
+config needs **either** required credentials (`postgresql.yaml`, `couchdb.yaml`)
+**or** any non-default `${env:...}` override—for example custom Nginx log paths
+or stub-status URL (`GBOC_NGINX_ACCESS_LOG`, `GBOC_NGINX_ERROR_LOG`,
+`GBOC_NGINX_STATUS_URL`), or custom log paths or endpoints for any other app:
 
 ```bash
+if sudo test -e /etc/otelcol-google/3p-app.env; then
+  echo "STOP: /etc/otelcol-google/3p-app.env already exists; pick an unused filename instead of overwriting." >&2
+else
+  sudo install -o root -g root -m 0600 3p-app.env /etc/otelcol-google/3p-app.env
+fi
+```
+
+When validating a config that relies on `${env:...}` values, pass them explicitly
+with `sudo --preserve-env=...`. Validation does not contact the application, so
+placeholder values are enough for required credentials. Without required
+credential variables, validation fails and names what is missing (PostgreSQL:
+`missing username`; CouchDB: `no "username" specified in config`), which is the
+intended behaviour:
+
+```bash
+# Example with optional environment overrides (such as Nginx paths and status URL):
+export GBOC_NGINX_ACCESS_LOG=/path/to/access.log GBOC_NGINX_ERROR_LOG=/path/to/error.log GBOC_NGINX_STATUS_URL=http://127.0.0.1:8080/status
+sudo --preserve-env=GBOC_NGINX_ACCESS_LOG,GBOC_NGINX_ERROR_LOG,GBOC_NGINX_STATUS_URL -u otelcol-google \
+  /usr/bin/otelcol-google validate --config=/etc/otelcol-google/app.yaml; echo "exit=$?"
+
+# Example with required credentials (use placeholders rather than live secrets):
 export GBOC_POSTGRESQL_USERNAME=placeholder GBOC_POSTGRESQL_PASSWORD=placeholder
 sudo --preserve-env=GBOC_POSTGRESQL_USERNAME,GBOC_POSTGRESQL_PASSWORD -u otelcol-google \
   /usr/bin/otelcol-google validate --config=/etc/otelcol-google/app.yaml; echo "exit=$?"
@@ -96,7 +132,7 @@ show that.
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
 systemctl is-active google-cloud-ops-agent otelcol-google
-ls /etc/systemd/system/otelcol-google.service.d/ 2>/dev/null    # note any existing drop-ins; restore them in step 7
+ls /etc/otelcol-google/ /etc/systemd/system/otelcol-google.service.d/ 2>/dev/null    # note existing files and drop-ins; leave them untouched in step 7
 ```
 
 With the Ops Agent still running, generate the kinds of lines you care about
@@ -107,37 +143,79 @@ project identifiers and log contents.
 
 ## 4. Controlled cutover (changes the VM)
 
+Before stopping the Ops Agent, confirm the drop-in path does not already exist
+(if it does, stop and substitute an unused drop-in filename below and in step 7):
+
+```bash
+if sudo test -e /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf; then
+  echo "STOP: /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf already exists; pick an unused filename before cutover." >&2
+fi
+```
+
+Stop the Ops Agent and ensure the drop-in directory exists:
+
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ                                         # cutover time
 sudo systemctl stop google-cloud-ops-agent
 systemctl list-units 'google-cloud-ops-agent*' --state=active --no-legend    # expect no output
 
 sudo install -d -m 0755 /etc/systemd/system/otelcol-google.service.d
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/otelcol-google --config=/etc/otelcol-google/app.yaml\n' \
-  | sudo tee /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf
+```
+
+Write the drop-in **before** running `daemon-reload` and `start`, choosing the
+variant that matches your config:
+
+-   **If the config uses credentials OR any environment overrides** (required
+    for `postgresql.yaml` and `couchdb.yaml`, and whenever you override any
+    `${env:...:-default}` value—such as `GBOC_NGINX_ACCESS_LOG`,
+    `GBOC_NGINX_ERROR_LOG`, or `GBOC_NGINX_STATUS_URL` for `nginx.yaml`, or
+    custom log paths/endpoints for other apps), load the staged environment file
+    with `EnvironmentFile=`. Without it, missing credentials stop the collector
+    from starting and optional overrides are silently ignored in favour of the
+    config's built-in defaults:
+
+    ```bash
+    if sudo test -e /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf; then
+      echo "STOP: 10-gboc-3p-app.conf already exists; pick an unused filename instead of overwriting." >&2
+    elif ! sudo test -f /etc/otelcol-google/3p-app.env; then
+      echo "STOP: /etc/otelcol-google/3p-app.env not found; stage it in step 2 first." >&2
+    else
+      printf '[Service]\nEnvironmentFile=/etc/otelcol-google/3p-app.env\nExecStart=\nExecStart=/usr/bin/otelcol-google --config=/etc/otelcol-google/app.yaml\n' \
+        | sudo tee /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf
+    fi
+    ```
+
+    Keep the `EnvironmentFile=` path free of spaces and `%`. systemd, not a
+    shell, reads the file;
+    [collector.env.example](../examples/collector.env.example) lists the few
+    value shapes that need quoting. Do not put credentials or temporary
+    overrides in the unit's own `/etc/otelcol-google/otelcol-google.conf`: it
+    was world-readable (0644) on the validated VM.
+
+-   **Only if the config requires no credentials and uses every built-in
+    default unchanged**, omit `EnvironmentFile=`:
+
+    ```bash
+    if sudo test -e /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf; then
+      echo "STOP: 10-gboc-3p-app.conf already exists; pick an unused filename instead of overwriting." >&2
+    else
+      printf '[Service]\nExecStart=\nExecStart=/usr/bin/otelcol-google --config=/etc/otelcol-google/app.yaml\n' \
+        | sudo tee /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf
+    fi
+    ```
+
+Once the matching drop-in is in place, reload systemd, verify the effective
+settings, and start the collector (start only; do not enable):
+
+```bash
 sudo systemctl daemon-reload
-systemctl show -p ExecStart --value otelcol-google                  # must name app.yaml
+systemctl show -p ExecStart -p EnvironmentFiles otelcol-google      # must name app.yaml (and 3p-app.env when used)
 
 sudo systemctl start otelcol-google                                 # start only; do not enable
 systemctl is-active otelcol-google
 sudo journalctl -u otelcol-google --since -2min --no-pager | grep -E 'Everything is ready|error'
 ```
 
--   **Credentials:** the drop-in must name the environment file *before*
-    `daemon-reload` and `start`, or the collector fails to start for lack of
-    credentials. For a config that reads them, write the drop-in with this
-    command instead of the `printf` above:
-
-    ```bash
-    printf '[Service]\nEnvironmentFile=/etc/otelcol-google/3p-app.env\nExecStart=\nExecStart=/usr/bin/otelcol-google --config=/etc/otelcol-google/app.yaml\n' \
-      | sudo tee /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf
-    ```
-
-    Keep the path free of spaces and `%`. systemd, not a shell, reads the
-    file; [collector.env.example](../examples/collector.env.example) lists the
-    few value shapes that need quoting. Do not put credentials in the unit's
-    own `/etc/otelcol-google/otelcol-google.conf`: it was world-readable (0644)
-    on the validated VM.
 -   **JMX apps:** once the collector is listening on the OTLP port, start the
     scraper unit as described in [jmx-metrics.md](jmx-metrics.md).
 -   **If the collector does not report "Everything is ready"**, or the journal
@@ -193,16 +271,21 @@ collector was down are not collected; see the limitations reference.
 ```bash
 sudo systemctl stop otel-jmx-scraper-APP 2>/dev/null     # JMX setups only
 sudo systemctl stop otelcol-google
+# Remove ONLY the drop-in created in step 4 (substitute the alternate filename if you chose one).
 sudo rm -f /etc/systemd/system/otelcol-google.service.d/10-gboc-3p-app.conf
 sudo systemctl daemon-reload
 sudo systemctl start google-cloud-ops-agent
 systemctl is-active google-cloud-ops-agent google-cloud-ops-agent-fluent-bit google-cloud-ops-agent-opentelemetry-collector
 ```
 
-All three Ops Agent units must report `active`. Then undo anything else the
-test added, if it was temporary: restore drop-ins noted in step 3, remove the
-environment file and staged config, and remove the group membership from
-step 1. Confirm with the user how the VM should be left.
+All three Ops Agent units must report `active`. Then clean up **only** the
+remaining files and settings created by this procedure, if they were temporary:
+remove the staged config (e.g. `/etc/otelcol-google/app.yaml`) and, if you
+created it in step 2, the environment file (e.g.
+`/etc/otelcol-google/3p-app.env`), using the exact filenames you chose if any
+default name already existed; do not remove or alter pre-existing files or
+drop-ins noted in step 3. Undo any group membership added in step 1 only if
+this procedure added it. Confirm with the user how the VM should be left.
 
 ## Queries
 

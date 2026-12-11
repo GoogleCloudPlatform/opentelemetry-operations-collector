@@ -3054,11 +3054,30 @@ func TestRetrieve_ActivePolicySetWithIISSource_SynthesizesIISReceiver(t *testing
 		iisCfg, ok := receivers["iis/googlecontrolplane"].(map[string]any)
 		require.True(t, ok, "iis receiver must be configured")
 		assert.Equal(t, "30s", iisCfg["collection_interval"])
-		assert.Contains(t, pipelineReceivers, "iis/googlecontrolplane")
+
+		processors, ok := raw["processors"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, processors, "transform/iis_googlecontrolplane")
+		assert.Contains(t, processors, "groupbyattrs/iis_googlecontrolplane")
+
+		connectors, ok := raw["connectors"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, connectors, "forward/iis_googlecontrolplane")
+
+		iisPipeline, ok := pipelines["metrics/iis_googlecontrolplane"].(map[string]any)
+		require.True(t, ok, "metrics/iis_googlecontrolplane pipeline must be configured")
+		assert.Equal(t, []any{"iis/googlecontrolplane"}, iisPipeline["receivers"])
+		assert.Equal(t, []any{"transform/iis_googlecontrolplane", "groupbyattrs/iis_googlecontrolplane"}, iisPipeline["processors"])
+		assert.Equal(t, []any{"forward/iis_googlecontrolplane"}, iisPipeline["exporters"])
+
+		assert.Contains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
 	} else {
 		_, ok := receivers["iis/googlecontrolplane"]
 		assert.False(t, ok, "iis receiver must not be configured on non-Windows")
+		assert.NotContains(t, pipelines, "metrics/iis_googlecontrolplane")
 		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
 	}
 	assert.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
@@ -3119,11 +3138,15 @@ func TestRetrieve_MultipleIISSourcePolicies_ConsolidatesMinInterval(t *testing.T
 		iisCfg, ok := receivers["iis/googlecontrolplane"].(map[string]any)
 		require.True(t, ok, "iis receiver must be configured")
 		assert.Equal(t, "15s", iisCfg["collection_interval"], "consolidation must choose minimum interval")
-		assert.Contains(t, pipelineReceivers, "iis/googlecontrolplane")
+		assert.Contains(t, pipelines, "metrics/iis_googlecontrolplane")
+		assert.Contains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
 	} else {
 		_, ok := receivers["iis/googlecontrolplane"]
 		assert.False(t, ok, "iis receiver must not be configured on non-Windows")
+		assert.NotContains(t, pipelines, "metrics/iis_googlecontrolplane")
 		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
 	}
 	assert.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
@@ -3190,11 +3213,15 @@ func TestRetrieve_MultipleIISSourcePolicies_FaultIsolation_InvalidPolicyIgnored(
 		iisCfg, ok := receivers["iis/googlecontrolplane"].(map[string]any)
 		require.True(t, ok, "iis receiver must be configured from valid sibling policy")
 		assert.Equal(t, "20s", iisCfg["collection_interval"])
-		assert.Contains(t, pipelineReceivers, "iis/googlecontrolplane")
+		assert.Contains(t, pipelines, "metrics/iis_googlecontrolplane")
+		assert.Contains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
 	} else {
 		_, ok := receivers["iis/googlecontrolplane"]
 		assert.False(t, ok, "iis receiver must not be configured on non-Windows")
+		assert.NotContains(t, pipelines, "metrics/iis_googlecontrolplane")
 		assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "forward/iis_googlecontrolplane")
 	}
 	assert.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
@@ -3241,16 +3268,137 @@ func TestRetrieve_ActivePolicySetWithIISSource_SilentNoOpOnNonWindows(t *testing
 	require.True(t, ok)
 	assert.NotContains(t, receivers, "iis/googlecontrolplane", "iis receiver must not be synthesized on non-Windows")
 
+	processors, ok := raw["processors"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, processors, "transform/iis_googlecontrolplane", "iis transform must not be synthesized on non-Windows")
+	assert.NotContains(t, processors, "groupbyattrs/iis_googlecontrolplane", "iis groupbyattrs must not be synthesized on non-Windows")
+	assert.NotContains(t, raw, "connectors", "iis forward connector must not be synthesized on non-Windows")
+
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)
+	assert.NotContains(t, pipelines, "metrics/iis_googlecontrolplane", "iis preprocessing pipeline must not be synthesized on non-Windows")
 	metricsPipeline, ok := pipelines["metrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	pipelineReceivers, ok := metricsPipeline["receivers"].([]any)
 	require.True(t, ok)
 	assert.NotContains(t, pipelineReceivers, "iis/googlecontrolplane", "iis must not be in pipeline on non-Windows")
+	assert.NotContains(t, pipelineReceivers, "forward/iis_googlecontrolplane", "iis forward connector must not be in pipeline on non-Windows")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
 }
+
+// TestRetrieve_SourcePolicyWithConnectorPipelineMergesCleanly verifies on all
+// platforms (including Linux CI) that a SourcePolicy synthesizing a dedicated
+// preprocessing pipeline bridged via a forward connector merges cleanly with
+// the canonical metrics/googlecontrolplane pipeline and passes confmap.Validate.
+func TestRetrieve_SourcePolicyWithConnectorPipelineMergesCleanly(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	p := createProvider()
+
+	connectorID := component.MustNewIDWithName("forward", "iis_googlecontrolplane")
+	mockPol := &mockConnectorSourcePolicy{
+		name:        "enable-iis-cross-platform",
+		connectorID: connectorID,
+	}
+
+	ps := &googlepolicy.PolicySet{
+		RevisionID: "rev-iis-connector-merge",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"policy-iis": {PolicyObj: mockPol},
+		},
+	}
+	googlepolicy.SetActivePolicySet(ps)
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	assert.Equal(t, "30s", conf.Get("receivers::iis/googlecontrolplane::collection_interval"))
+	assert.True(t, conf.IsSet("processors::transform/iis_googlecontrolplane"))
+	assert.True(t, conf.IsSet("processors::groupbyattrs/iis_googlecontrolplane"))
+	assert.True(t, conf.IsSet("connectors::forward/iis_googlecontrolplane"))
+
+	assert.Equal(t, []any{"iis/googlecontrolplane"}, conf.Get("service::pipelines::metrics/iis_googlecontrolplane::receivers"))
+	assert.Equal(t, []any{"transform/iis_googlecontrolplane", "groupbyattrs/iis_googlecontrolplane"}, conf.Get("service::pipelines::metrics/iis_googlecontrolplane::processors"))
+	assert.Equal(t, []any{"forward/iis_googlecontrolplane"}, conf.Get("service::pipelines::metrics/iis_googlecontrolplane::exporters"))
+
+	assert.Equal(t, []any{"nop/googlecontrolplane", "forward/iis_googlecontrolplane"}, conf.Get("service::pipelines::metrics/googlecontrolplane::receivers"))
+	canonicalProcs, ok := conf.Get("service::pipelines::metrics/googlecontrolplane::processors").([]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{
+		"resourcedetection/googlecontrolplane",
+		"transform/googlecontrolplane",
+		"googlepolicy",
+	}, canonicalProcs[:3])
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+type mockConnectorSourcePolicy struct {
+	name        string
+	connectorID component.ID
+}
+
+func (m *mockConnectorSourcePolicy) PolicyName() string { return m.name }
+func (m *mockConnectorSourcePolicy) PolicyType() string { return "mock_connector_source" }
+func (m *mockConnectorSourcePolicy) PolicyClass() googlepolicy.PolicyClass {
+	return googlepolicy.PolicyClassSource
+}
+func (m *mockConnectorSourcePolicy) Validate() error { return nil }
+func (m *mockConnectorSourcePolicy) Evaluate(_ context.Context) (*confmap.Conf, error) {
+	return confmap.NewFromStringMap(map[string]any{
+		"receivers": map[string]any{
+			"iis/googlecontrolplane": map[string]any{
+				"collection_interval": "30s",
+			},
+		},
+		"processors": map[string]any{
+			"transform/iis_googlecontrolplane": map[string]any{
+				"error_mode": "ignore",
+				"metric_statements": []any{
+					map[string]any{
+						"context": "datapoint",
+						"statements": []any{
+							`set(datapoint.attributes["iis.site"], resource.attributes["iis.site"]) where resource.attributes["iis.site"] != nil`,
+						},
+					},
+					map[string]any{
+						"context": "resource",
+						"statements": []any{
+							`delete_key(resource.attributes, "iis.site")`,
+						},
+					},
+				},
+			},
+			"groupbyattrs/iis_googlecontrolplane": map[string]any{},
+		},
+		"connectors": map[string]any{
+			m.connectorID.String(): map[string]any{},
+		},
+		"service": map[string]any{
+			"pipelines": map[string]any{
+				"metrics/iis_googlecontrolplane": map[string]any{
+					"receivers":  []any{"iis/googlecontrolplane"},
+					"processors": []any{"transform/iis_googlecontrolplane", "groupbyattrs/iis_googlecontrolplane"},
+					"exporters":  []any{m.connectorID.String()},
+				},
+			},
+		},
+	}), nil
+}
+func (m *mockConnectorSourcePolicy) LogReceiverIDs() []component.ID { return nil }
+func (m *mockConnectorSourcePolicy) MetricReceiverIDs() []component.ID {
+	return []component.ID{m.connectorID}
+}
+func (m *mockConnectorSourcePolicy) TraceReceiverIDs() []component.ID { return nil }
 
 type invalidIISSourcePolicy struct {
 	name string
@@ -3268,7 +3416,7 @@ func (i *invalidIISSourcePolicy) Evaluate(_ context.Context) (*confmap.Conf, err
 	return confmap.New(), nil
 }
 func (i *invalidIISSourcePolicy) MetricReceiverIDs() []component.ID {
-	return []component.ID{component.MustNewIDWithName("iis", "googlecontrolplane")}
+	return []component.ID{component.MustNewIDWithName("forward", "iis_googlecontrolplane")}
 }
 func (i *invalidIISSourcePolicy) LogReceiverIDs() []component.ID   { return nil }
 func (i *invalidIISSourcePolicy) TraceReceiverIDs() []component.ID { return nil }

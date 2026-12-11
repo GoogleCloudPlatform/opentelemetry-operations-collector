@@ -47,6 +47,8 @@ import (
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/udplogsource"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/google/go-cmp/cmp"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/groupbyattrsprocessor"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver"
@@ -55,6 +57,8 @@ import (
 	"go.opentelemetry.io/collector/confmap/provider/envprovider"
 	"go.opentelemetry.io/collector/confmap/provider/fileprovider"
 	"go.opentelemetry.io/collector/confmap/provider/yamlprovider"
+	"go.opentelemetry.io/collector/connector"
+	"go.opentelemetry.io/collector/connector/forwardconnector"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/exporter/nopexporter"
@@ -741,6 +745,14 @@ func newStubProcessorFactory(typeStr string) processor.Factory {
 }
 
 func testCollectorFactories() (otelcol.Factories, error) {
+	return buildTestCollectorFactories(newTransformProcessorFactory())
+}
+
+func testCollectorFactoriesWithRealTransform() (otelcol.Factories, error) {
+	return buildTestCollectorFactories(transformprocessor.NewFactory())
+}
+
+func buildTestCollectorFactories(transformFactory processor.Factory) (otelcol.Factories, error) {
 	var err error
 	factories := otelcol.Factories{
 		Telemetry: otelconftelemetry.NewFactory(),
@@ -779,8 +791,16 @@ func testCollectorFactories() (otelcol.Factories, error) {
 	factories.Processors, err = otelcol.MakeFactoryMap[processor.Factory](
 		googlepolicyprocessor.NewFactory(),
 		newResourceDetectionProcessorFactory(),
-		newTransformProcessorFactory(),
+		transformFactory,
+		groupbyattrsprocessor.NewFactory(),
 		newStubProcessorFactory("queue_batch"),
+	)
+	if err != nil {
+		return otelcol.Factories{}, err
+	}
+
+	factories.Connectors, err = otelcol.MakeFactoryMap[connector.Factory](
+		forwardconnector.NewFactory(),
 	)
 	if err != nil {
 		return otelcol.Factories{}, err
@@ -814,12 +834,17 @@ func startCollectorWithURIs(t *testing.T, otelcolBin string, configURIs ...strin
 
 func startInProcessCollector(t *testing.T, configURIs ...string) *collectorHandle {
 	t.Helper()
+	return startInProcessCollectorWithFactories(t, testCollectorFactories, configURIs...)
+}
+
+func startInProcessCollectorWithFactories(t *testing.T, factories func() (otelcol.Factories, error), configURIs ...string) *collectorHandle {
+	t.Helper()
 	t.Setenv("FLEET_ID", "test-fleet")
 
 	logBuf := &syncBuffer{}
 	set := otelcol.CollectorSettings{
 		BuildInfo:               component.NewDefaultBuildInfo(),
-		Factories:               testCollectorFactories,
+		Factories:               factories,
 		DisableGracefulShutdown: true,
 		SkipSettingGRPCLogger:   true,
 		ConfigProviderSettings: otelcol.ConfigProviderSettings{
@@ -2923,6 +2948,421 @@ func TestPolicyIntegration_IISSourcePolicy(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// buildSimulatedIISScrape builds a single scrape payload matching upstream
+// iisreceiver's ResourceMetrics layout: one ResourceMetrics per IIS site
+// (resource attribute iis.site), one per application pool (resource attribute
+// iis.application_pool), and one with an empty resource for host-total metrics.
+func buildSimulatedIISScrape(ts pcommon.Timestamp) pmetric.Metrics {
+	const iisScopeName = "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver"
+	md := pmetric.NewMetrics()
+
+	addSite := func(siteName string, getCount, postCount, recvBytes, sentBytes, activeConns int64) {
+		rm := md.ResourceMetrics().AppendEmpty()
+		rm.Resource().Attributes().PutStr("iis.site", siteName)
+		sm := rm.ScopeMetrics().AppendEmpty()
+		sm.Scope().SetName(iisScopeName)
+
+		req := sm.Metrics().AppendEmpty()
+		req.SetName("iis.request.count")
+		req.SetUnit("{requests}")
+		reqSum := req.SetEmptySum()
+		reqSum.SetIsMonotonic(true)
+		reqSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		dpGet := reqSum.DataPoints().AppendEmpty()
+		dpGet.SetTimestamp(ts)
+		dpGet.SetIntValue(getCount)
+		dpGet.Attributes().PutStr("request", "get")
+		dpPost := reqSum.DataPoints().AppendEmpty()
+		dpPost.SetTimestamp(ts)
+		dpPost.SetIntValue(postCount)
+		dpPost.Attributes().PutStr("request", "post")
+
+		netIO := sm.Metrics().AppendEmpty()
+		netIO.SetName("iis.network.io")
+		netIO.SetUnit("By")
+		netSum := netIO.SetEmptySum()
+		netSum.SetIsMonotonic(true)
+		netSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		dpRecv := netSum.DataPoints().AppendEmpty()
+		dpRecv.SetTimestamp(ts)
+		dpRecv.SetIntValue(recvBytes)
+		dpRecv.Attributes().PutStr("direction", "received")
+		dpSent := netSum.DataPoints().AppendEmpty()
+		dpSent.SetTimestamp(ts)
+		dpSent.SetIntValue(sentBytes)
+		dpSent.Attributes().PutStr("direction", "sent")
+
+		conn := sm.Metrics().AppendEmpty()
+		conn.SetName("iis.connection.active")
+		conn.SetUnit("{connections}")
+		connSum := conn.SetEmptySum()
+		connSum.SetIsMonotonic(false)
+		connSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		dpConn := connSum.DataPoints().AppendEmpty()
+		dpConn.SetTimestamp(ts)
+		dpConn.SetIntValue(activeConns)
+	}
+
+	addAppPool := func(poolName string, queueCount, rejected int64, includeState bool, state int64) {
+		rm := md.ResourceMetrics().AppendEmpty()
+		rm.Resource().Attributes().PutStr("iis.application_pool", poolName)
+		sm := rm.ScopeMetrics().AppendEmpty()
+		sm.Scope().SetName(iisScopeName)
+
+		q := sm.Metrics().AppendEmpty()
+		q.SetName("iis.request.queue.count")
+		q.SetUnit("{requests}")
+		qSum := q.SetEmptySum()
+		qSum.SetIsMonotonic(false)
+		qSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		dpQ := qSum.DataPoints().AppendEmpty()
+		dpQ.SetTimestamp(ts)
+		dpQ.SetIntValue(queueCount)
+
+		rej := sm.Metrics().AppendEmpty()
+		rej.SetName("iis.request.rejected")
+		rej.SetUnit("{requests}")
+		rejSum := rej.SetEmptySum()
+		rejSum.SetIsMonotonic(true)
+		rejSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		dpRej := rejSum.DataPoints().AppendEmpty()
+		dpRej.SetTimestamp(ts)
+		dpRej.SetIntValue(rejected)
+
+		if includeState {
+			st := sm.Metrics().AppendEmpty()
+			st.SetName("iis.application_pool.state")
+			st.SetUnit("{state}")
+			dpSt := st.SetEmptyGauge().DataPoints().AppendEmpty()
+			dpSt.SetTimestamp(ts)
+			dpSt.SetIntValue(state)
+		}
+	}
+
+	addSite("Default Web Site", 10, 2, 1000, 2000, 3)
+	addSite("Site2", 20, 4, 3000, 4000, 5)
+	addAppPool("DefaultAppPool", 1, 0, true, 3)
+	addAppPool("---1", 2, 1, false, 0)
+
+	// Host-total metric emitted with no iis.site or iis.application_pool resource attributes.
+	rmTotal := md.ResourceMetrics().AppendEmpty()
+	smTotal := rmTotal.ScopeMetrics().AppendEmpty()
+	smTotal.Scope().SetName(iisScopeName)
+	thr := smTotal.Metrics().AppendEmpty()
+	thr.SetName("iis.thread.active")
+	thr.SetUnit("{threads}")
+	thrSum := thr.SetEmptySum()
+	thrSum.SetIsMonotonic(false)
+	thrSum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+	dpThr := thrSum.DataPoints().AppendEmpty()
+	dpThr.SetTimestamp(ts)
+	dpThr.SetIntValue(42)
+
+	return md
+}
+
+// buildIISNormalizationOverlay extracts the exact IIS preprocessing pipeline
+// components (transform/iis_googlecontrolplane, groupbyattrs/iis_googlecontrolplane,
+// forward/iis_googlecontrolplane, and metrics/iis_googlecontrolplane) from the
+// provider's Windows golden config, substituting only the Windows-only
+// iis/googlecontrolplane receiver with an OTLP gRPC receiver so the exact
+// production pipeline runs end-to-end on Linux CI.
+func buildIISNormalizationOverlay(t *testing.T, tempDir, iisReceiverAddr string) string {
+	t.Helper()
+
+	goldenPath := filepath.Join("..", "..", "components", "google-built-opentelemetry-collector", "provider", "googlecontrolplaneprovider", "testdata", "policysets", "iis_source", "result_windows.yaml")
+	goldenBytes, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("failed to read Windows golden config %s: %v", goldenPath, err)
+	}
+	var golden map[string]any
+	if err := yaml.Unmarshal(goldenBytes, &golden); err != nil {
+		t.Fatalf("failed to unmarshal Windows golden config: %v", err)
+	}
+
+	processors, _ := golden["processors"].(map[string]any)
+	connectors, _ := golden["connectors"].(map[string]any)
+	serviceMap, _ := golden["service"].(map[string]any)
+	pipelinesMap, _ := serviceMap["pipelines"].(map[string]any)
+	iisPipeline, _ := pipelinesMap["metrics/iis_googlecontrolplane"].(map[string]any)
+	if processors["transform/iis_googlecontrolplane"] == nil ||
+		processors["groupbyattrs/iis_googlecontrolplane"] == nil ||
+		connectors["forward/iis_googlecontrolplane"] == nil ||
+		iisPipeline == nil {
+		t.Fatalf("Windows golden config %s missing IIS normalization components", goldenPath)
+	}
+
+	overlay := map[string]any{
+		"receivers": map[string]any{
+			"otlp/iis_sim": map[string]any{
+				"protocols": map[string]any{
+					"grpc": map[string]any{
+						"endpoint": iisReceiverAddr,
+					},
+				},
+			},
+		},
+		"processors": map[string]any{
+			"transform/iis_googlecontrolplane":    processors["transform/iis_googlecontrolplane"],
+			"groupbyattrs/iis_googlecontrolplane": processors["groupbyattrs/iis_googlecontrolplane"],
+		},
+		"connectors": map[string]any{
+			"forward/iis_googlecontrolplane": connectors["forward/iis_googlecontrolplane"],
+		},
+		"service": map[string]any{
+			"pipelines": map[string]any{
+				"metrics/iis_googlecontrolplane": map[string]any{
+					"receivers":  []any{"otlp/iis_sim"},
+					"processors": iisPipeline["processors"],
+					"exporters":  iisPipeline["exporters"],
+				},
+				"metrics/googlecontrolplane": map[string]any{
+					"receivers": []any{"forward/iis_googlecontrolplane"},
+				},
+			},
+		},
+	}
+
+	overlayBytes, err := yaml.Marshal(overlay)
+	if err != nil {
+		t.Fatalf("failed to marshal IIS normalization overlay: %v", err)
+	}
+	overlayPath := filepath.Join(tempDir, "iis_normalization_overlay.yaml")
+	if err := os.WriteFile(overlayPath, overlayBytes, 0644); err != nil {
+		t.Fatalf("failed to write IIS normalization overlay: %v", err)
+	}
+	return overlayPath
+}
+
+// TestPolicyIntegration_IISSourceNormalization verifies end-to-end through the
+// real transform, groupbyattrs, forward connector, and googlepolicy components
+// that IIS scrapes with multiple sites, multiple application pools, and
+// host-total counters:
+//   - promote iis.site and iis.application_pool onto datapoint attributes,
+//   - strip them from resource attributes,
+//   - compact all ResourceMetrics from one scrape into a single ResourceMetrics
+//     (preventing colliding target_info series in Cloud Monitoring),
+//   - preserve unique time series for every site and application pool without
+//     stamping empty labels on host-total metrics, and
+//   - remain filterable by MetricFilterPolicy datapoint matchers.
+func TestPolicyIntegration_IISSourceNormalization(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+
+	for _, tc := range []struct {
+		name           string
+		dropSite2      bool
+		wantPointCount int
+	}{
+		{
+			name:           "preserves_all_sites_and_app_pools_in_single_resource_metric",
+			dropSite2:      false,
+			wantPointCount: 16, // 5 per site * 2 sites + 3 DefaultAppPool + 2 ---1 + 1 thread.active
+		},
+		{
+			name:           "metric_filter_matches_promoted_iis_site_datapoint_attribute",
+			dropSite2:      true,
+			wantPointCount: 11, // Site2's 5 points dropped by MetricFilterPolicy
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			policiesDir := filepath.Join(tempDir, "policies")
+			if err := os.MkdirAll(policiesDir, 0755); err != nil {
+				t.Fatalf("failed to create policies directory: %v", err)
+			}
+			if tc.dropSite2 {
+				dropPolicy := `{
+  "type": "metric_filter",
+  "id": "drop-iis-site2",
+  "action": "ACTION_DROP",
+  "matchers": [
+    {
+      "target": {
+        "data_point_attribute_path": {
+          "segments": ["iis.site"]
+        }
+      },
+      "predicate": {
+        "equality": {
+          "string_value": "Site2"
+        }
+      }
+    }
+  ]
+}`
+				if err := os.WriteFile(filepath.Join(policiesDir, "01-drop-site2.json"), []byte(dropPolicy), 0644); err != nil {
+					t.Fatalf("failed to write metric_filter policy: %v", err)
+				}
+			}
+
+			ports := allocateEphemeralPorts(t, 1)
+			iisSimAddr := fmt.Sprintf("127.0.0.1:%d", ports[0])
+			overlayPath := buildIISNormalizationOverlay(t, tempDir, iisSimAddr)
+
+			pipelineCfgPath, _, _, _, selfMockSrv := stageTestPipelineConfig(t, tempDir)
+			uris := []string{
+				fmt.Sprintf("googlecontrolplane:file:%s", filepath.ToSlash(policiesDir)),
+				fmt.Sprintf("file:%s", filepath.ToSlash(pipelineCfgPath)),
+				fmt.Sprintf("file:%s", filepath.ToSlash(overlayPath)),
+			}
+			var col *collectorHandle
+			if otelcolBin == "" {
+				col = startInProcessCollectorWithFactories(t, testCollectorFactoriesWithRealTransform, uris...)
+			} else {
+				col = startSubprocessCollector(t, otelcolBin, uris...)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			iisConn, err := grpc.NewClient(iisSimAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				col.shutdown(t)
+				t.Fatalf("failed to connect to simulated IIS OTLP receiver %s: %v", iisSimAddr, err)
+			}
+			t.Cleanup(func() {
+				_ = iisConn.Close()
+			})
+
+			scrapeTS := pcommon.NewTimestampFromTime(time.Unix(1700000000, 0))
+			scrape := buildSimulatedIISScrape(scrapeTS)
+			if _, err := pmetricotlp.NewGRPCClient(iisConn).Export(ctx, pmetricotlp.NewExportRequestFromMetrics(scrape)); err != nil {
+				col.shutdown(t)
+				t.Fatalf("failed to export simulated IIS scrape: %v\nlogs:\n%s", err, col.logs())
+			}
+
+			// Wait until the IIS batch lands on selfMockSrv (metrics/googlecontrolplane -> otlp_grpc/default_gcp_destination).
+			var iisBatch pmetric.Metrics
+			foundIIS := waitCondition(5*time.Second, 50*time.Millisecond, func() bool {
+				for _, b := range selfMockSrv.CollectedMetrics() {
+					for i := 0; i < b.ResourceMetrics().Len(); i++ {
+						sms := b.ResourceMetrics().At(i).ScopeMetrics()
+						for j := 0; j < sms.Len(); j++ {
+							ms := sms.At(j).Metrics()
+							for k := 0; k < ms.Len(); k++ {
+								if strings.HasPrefix(ms.At(k).Name(), "iis.") {
+									iisBatch = b
+									return true
+								}
+							}
+						}
+					}
+				}
+				return false
+			})
+			col.shutdown(t)
+
+			if !foundIIS {
+				t.Fatalf("timed out waiting for normalized IIS metrics on default_gcp_destination\nlogs:\n%s", col.logs())
+			}
+
+			// Verify transform/iis_googlecontrolplane emitted no OTTL path-rewriting notices, warnings, or errors.
+			for _, line := range strings.Split(col.logs(), "\n") {
+				if !strings.Contains(line, "transform/iis_googlecontrolplane") {
+					continue
+				}
+				lower := strings.ToLower(line)
+				if strings.Contains(lower, "deprecated") || strings.Contains(lower, "modified") || strings.Contains(lower, "rewrite") || strings.Contains(lower, "\twarn\t") || strings.Contains(lower, "\terror\t") {
+					t.Errorf("unexpected transform/iis_googlecontrolplane log: %s", line)
+				}
+			}
+
+			// All 5 ResourceMetrics from the single scrape must have compacted into 1 ResourceMetrics.
+			if got := iisBatch.ResourceMetrics().Len(); got != 1 {
+				t.Fatalf("expected 1 compacted ResourceMetrics for IIS scrape, got %d", got)
+			}
+
+			rm := iisBatch.ResourceMetrics().At(0)
+			if _, exists := rm.Resource().Attributes().Get("iis.site"); exists {
+				t.Errorf("resource attribute iis.site must be deleted after promotion")
+			}
+			if _, exists := rm.Resource().Attributes().Get("iis.application_pool"); exists {
+				t.Errorf("resource attribute iis.application_pool must be deleted after promotion")
+			}
+
+			type seriesKey struct {
+				metric string
+				attrs  string
+			}
+			seenSeries := map[seriesKey]int64{}
+			formatAttrs := func(m pcommon.Map) string {
+				keys := make([]string, 0, m.Len())
+				for k := range m.All() {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					v, _ := m.Get(k)
+					parts = append(parts, fmt.Sprintf("%s=%s", k, v.AsString()))
+				}
+				return strings.Join(parts, ",")
+			}
+
+			for i := 0; i < rm.ScopeMetrics().Len(); i++ {
+				ms := rm.ScopeMetrics().At(i).Metrics()
+				for j := 0; j < ms.Len(); j++ {
+					m := ms.At(j)
+					var dps pmetric.NumberDataPointSlice
+					switch m.Type() {
+					case pmetric.MetricTypeSum:
+						dps = m.Sum().DataPoints()
+					case pmetric.MetricTypeGauge:
+						dps = m.Gauge().DataPoints()
+					default:
+						t.Fatalf("unexpected metric type %v for %s", m.Type(), m.Name())
+					}
+					for k := 0; k < dps.Len(); k++ {
+						dp := dps.At(k)
+						key := seriesKey{metric: m.Name(), attrs: formatAttrs(dp.Attributes())}
+						if _, dup := seenSeries[key]; dup {
+							t.Errorf("duplicate time series encountered: %+v", key)
+						}
+						seenSeries[key] = dp.IntValue()
+					}
+				}
+			}
+
+			if len(seenSeries) != tc.wantPointCount {
+				t.Errorf("exported unique series count = %d, want %d; got series: %+v", len(seenSeries), tc.wantPointCount, seenSeries)
+			}
+
+			// Verify representative site, app pool, and host-total series.
+			wantPresent := map[seriesKey]int64{
+				{metric: "iis.request.count", attrs: "iis.site=Default Web Site,request=get"}:  10,
+				{metric: "iis.network.io", attrs: "direction=received,iis.site=Default Web Site"}: 1000,
+				{metric: "iis.request.queue.count", attrs: "iis.application_pool=DefaultAppPool"}: 1,
+				{metric: "iis.request.queue.count", attrs: "iis.application_pool=---1"}:           2,
+				{metric: "iis.request.rejected", attrs: "iis.application_pool=DefaultAppPool"}:    0,
+				{metric: "iis.request.rejected", attrs: "iis.application_pool=---1"}:              1,
+				{metric: "iis.application_pool.state", attrs: "iis.application_pool=DefaultAppPool"}: 3,
+				// Host-total metric must not receive empty iis.site or iis.application_pool attributes.
+				{metric: "iis.thread.active", attrs: ""}: 42,
+			}
+			if !tc.dropSite2 {
+				wantPresent[seriesKey{metric: "iis.request.count", attrs: "iis.site=Site2,request=get"}] = 20
+				wantPresent[seriesKey{metric: "iis.network.io", attrs: "direction=sent,iis.site=Site2"}] = 4000
+				wantPresent[seriesKey{metric: "iis.connection.active", attrs: "iis.site=Site2"}] = 5
+			}
+			for key, wantVal := range wantPresent {
+				gotVal, ok := seenSeries[key]
+				if !ok {
+					t.Errorf("missing expected series %+v", key)
+				} else if gotVal != wantVal {
+					t.Errorf("series %+v value = %d, want %d", key, gotVal, wantVal)
+				}
+			}
+			if tc.dropSite2 {
+				for key := range seenSeries {
+					if strings.Contains(key.attrs, "iis.site=Site2") {
+						t.Errorf("expected Site2 series to be dropped by MetricFilterPolicy, got %+v", key)
+					}
+				}
+			}
+		})
 	}
 }
 

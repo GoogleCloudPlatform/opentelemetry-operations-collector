@@ -76,19 +76,36 @@ func verifyCompiledIISPolicy(t *testing.T, p googlepolicy.Policy) {
 		t.Fatalf("EffectiveCollectionIntervalSeconds() = %d, want between %d and %d", effInterval, MinCollectionIntervalSeconds, MaxCollectionIntervalSeconds)
 	}
 
-	// Always verify receiverConfig() on all platforms to ensure full coverage of the Windows config in Linux CI.
-	cfg := ip.receiverConfig()
+	// Always verify pipelineConfig() on all platforms to ensure full coverage of the Windows config in Linux CI.
+	cfg := ip.pipelineConfig()
 	receivers, ok := cfg["receivers"].(map[string]any)
 	if !ok {
-		t.Fatalf("receiverConfig() receivers not a map: %T", cfg["receivers"])
+		t.Fatalf("pipelineConfig() receivers not a map: %T", cfg["receivers"])
 	}
 	iisCfg, ok := receivers[receiverID.String()].(map[string]any)
 	if !ok {
-		t.Fatalf("receiverConfig() receivers.%s not a map: %T", receiverID.String(), receivers[receiverID.String()])
+		t.Fatalf("pipelineConfig() receivers.%s not a map: %T", receiverID.String(), receivers[receiverID.String()])
 	}
 	expectedIntervalStr := fmt.Sprintf("%ds", effInterval)
 	if got := iisCfg["collection_interval"]; got != expectedIntervalStr {
 		t.Fatalf("collection_interval = %v, want %q", got, expectedIntervalStr)
+	}
+	processors, ok := cfg["processors"].(map[string]any)
+	if !ok {
+		t.Fatalf("pipelineConfig() processors not a map: %T", cfg["processors"])
+	}
+	if _, ok := processors[transformProcessorID.String()].(map[string]any); !ok {
+		t.Fatalf("pipelineConfig() missing %s processor", transformProcessorID.String())
+	}
+	if _, ok := processors[groupByAttrsProcessorID.String()].(map[string]any); !ok {
+		t.Fatalf("pipelineConfig() missing %s processor", groupByAttrsProcessorID.String())
+	}
+	connectors, ok := cfg["connectors"].(map[string]any)
+	if !ok {
+		t.Fatalf("pipelineConfig() connectors not a map: %T", cfg["connectors"])
+	}
+	if _, ok := connectors[forwardConnectorID.String()].(map[string]any); !ok {
+		t.Fatalf("pipelineConfig() missing %s connector", forwardConnectorID.String())
 	}
 
 	metricIDs := ip.MetricReceiverIDs()
@@ -117,8 +134,8 @@ func verifyCompiledIISPolicy(t *testing.T, p googlepolicy.Policy) {
 		return
 	}
 
-	if len(metricIDs) != 1 || metricIDs[0] != receiverID {
-		t.Fatalf("MetricReceiverIDs() = %v, want [%s]", metricIDs, receiverID)
+	if len(metricIDs) != 1 || metricIDs[0] != forwardConnectorID {
+		t.Fatalf("MetricReceiverIDs() = %v, want [%s]", metricIDs, forwardConnectorID)
 	}
 
 	raw := conf.ToStringMap()

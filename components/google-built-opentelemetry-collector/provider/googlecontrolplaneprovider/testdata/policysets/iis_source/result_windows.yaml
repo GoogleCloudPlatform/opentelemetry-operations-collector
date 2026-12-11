@@ -1,3 +1,5 @@
+connectors:
+    forward/iis_googlecontrolplane: {}
 exporters:
     otlp_grpc/default_gcp_destination:
         auth:
@@ -33,6 +35,7 @@ extensions:
     googlecontrolplane: {}
 processors:
     googlepolicy: {}
+    groupbyattrs/iis_googlecontrolplane: {}
     queue_batch/default_gcp_destination_batch_logs:
         batch:
             flush_timeout: 200ms
@@ -199,6 +202,17 @@ processors:
               statements:
                 - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
                 - delete_key(attributes, "gcp.telemetry_type")
+    transform/iis_googlecontrolplane:
+        error_mode: ignore
+        metric_statements:
+            - context: datapoint
+              statements:
+                - set(datapoint.attributes["iis.site"], resource.attributes["iis.site"]) where resource.attributes["iis.site"] != nil
+                - set(datapoint.attributes["iis.application_pool"], resource.attributes["iis.application_pool"]) where resource.attributes["iis.application_pool"] != nil
+            - context: resource
+              statements:
+                - delete_key(resource.attributes, "iis.site")
+                - delete_key(resource.attributes, "iis.application_pool")
 receivers:
     iis/googlecontrolplane:
         collection_interval: 60s
@@ -260,6 +274,14 @@ service:
                 - queue_batch/default_gcp_destination_split_metrics
             receivers:
                 - nop/googlecontrolplane
+                - forward/iis_googlecontrolplane
+        metrics/iis_googlecontrolplane:
+            exporters:
+                - forward/iis_googlecontrolplane
+            processors:
+                - transform/iis_googlecontrolplane
+                - groupbyattrs/iis_googlecontrolplane
+            receivers:
                 - iis/googlecontrolplane
         traces/googlecontrolplane:
             exporters:

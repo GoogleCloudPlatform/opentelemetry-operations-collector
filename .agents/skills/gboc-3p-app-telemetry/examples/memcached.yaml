@@ -1,0 +1,61 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Memcached: native receiver metrics only.
+#
+# There is no logs pipeline: the Ops Agent has no Memcached logging receiver
+# and no Memcached application log was observed during validation. This config
+# also does not collect the default syslog stream that the Ops Agent collects.
+#
+# memcached.operation_hit_ratio is disabled because the Ops Agent does not
+# report it; the receiver's other metrics stay at their defaults, which gave
+# the Ops Agent's 10 metric types in validation.
+#
+# Parameters (environment variables of the collector service):
+#   GBOC_MEMCACHED_ENDPOINT  host:port (default 127.0.0.1:11211)
+#
+# Build support and validation status: ../references/compatibility-and-limitations.md
+receivers:
+  memcached:
+    endpoint: ${env:GBOC_MEMCACHED_ENDPOINT:-127.0.0.1:11211}
+    transport: tcp
+    collection_interval: 60s
+    metrics:
+      memcached.operation_hit_ratio:
+        enabled: false
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resourcedetection:
+    detectors: [gcp]
+    timeout: 10s
+
+  batch:
+    send_batch_max_size: 200
+    send_batch_size: 200
+    timeout: 5s
+
+exporters:
+  googlecloud: {}
+
+service:
+  pipelines:
+    metrics/memcached:
+      receivers: [memcached]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]

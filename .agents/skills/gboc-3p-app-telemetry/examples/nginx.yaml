@@ -1,0 +1,150 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Nginx: access and error logs plus stub_status metrics, shaped to match the
+# Ops Agent's nginx_access / nginx_error log entries and nginx metric types.
+#
+# Parameters (environment variables of the collector service):
+#   GBOC_NGINX_ACCESS_LOG  access log path or glob (default /var/log/nginx/access.log)
+#   GBOC_NGINX_ERROR_LOG   error log path or glob  (default /var/log/nginx/error.log)
+#   GBOC_NGINX_STATUS_URL  stub_status URL         (default http://127.0.0.1/status)
+#
+# Build support and validation status: ../references/compatibility-and-limitations.md
+# Log collection starts at the end of each file and keeps no checkpoint, so
+# lines written while the collector is stopped are not collected. This is the
+# behaviour that was validated; see the reference above before changing it.
+receivers:
+  filelog/nginx_access:
+    include:
+      - ${env:GBOC_NGINX_ACCESS_LOG:-/var/log/nginx/access.log}
+    start_at: end
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<http_request_remoteIp>[^ ]*) (?P<host>[^ ]*) (?P<user>[^ ]*) \[(?P<time>[^\]]*)\] "(?P<http_request_requestMethod>\S+)(?: +(?P<http_request_requestUrl>[^\"]*?)(?: +(?P<http_request_protocol>\S+))?)?" (?P<http_request_status>[^ ]*) (?P<http_request_responseSize>[^ ]*)(?: "(?P<http_request_referer>[^\"]*)" "(?P<http_request_userAgent>[^\"]*)")?(?: "(?P<gzip_ratio>[^\"]*)")?$'
+        timestamp:
+          parse_from: body.time
+          layout: '%d/%b/%Y:%H:%M:%S %z'
+
+  filelog/nginx_error:
+    include:
+      - ${env:GBOC_NGINX_ERROR_LOG:-/var/log/nginx/error.log}
+    start_at: end
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<time>[0-9]+[./-][0-9]+[./-][0-9]+[- ][0-9]+:[0-9]+:[0-9]+) \[(?P<level>[^\]]*)\] (?P<pid>[0-9]+)#(?P<tid>[0-9]+):(?: \*(?P<connection>[0-9]+))? (?P<message>.*?)(?:, client: (?P<client>[^,]+))?(?:, server: (?P<server>[^,]+))?(?:, request: "(?P<request>[^"]*)")?(?:, subrequest: "(?P<subrequest>[^"]*)")?(?:, upstream: "(?P<upstream>[^"]*)")?(?:, host: "(?P<host>[^"]*)")?(?:, referrer: "(?P<referer>[^"]*)")?$'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y/%m/%d %H:%M:%S'
+
+  nginx:
+    endpoint: ${env:GBOC_NGINX_STATUS_URL:-http://127.0.0.1/status}
+    collection_interval: 60s
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resourcedetection:
+    detectors: [gcp]
+    timeout: 10s
+
+  batch:
+    send_batch_max_size: 200
+    send_batch_size: 200
+    timeout: 5s
+
+  transform/nginx_access:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body["http_request_status"], Int(body["http_request_status"])) where body["http_request_status"] != nil
+          - set(attributes["gcp.http_request"]["remoteIp"], body["http_request_remoteIp"]) where body["http_request_remoteIp"] != nil
+          - set(attributes["gcp.http_request"]["requestMethod"], body["http_request_requestMethod"]) where body["http_request_requestMethod"] != nil
+          - set(attributes["gcp.http_request"]["requestUrl"], body["http_request_requestUrl"]) where body["http_request_requestUrl"] != nil
+          - set(attributes["gcp.http_request"]["protocol"], body["http_request_protocol"]) where body["http_request_protocol"] != nil
+          - set(attributes["gcp.http_request"]["status"], body["http_request_status"]) where body["http_request_status"] != nil
+          - set(attributes["gcp.http_request"]["responseSize"], body["http_request_responseSize"]) where body["http_request_responseSize"] != nil
+          - set(attributes["gcp.http_request"]["userAgent"], body["http_request_userAgent"]) where body["http_request_userAgent"] != nil
+          - set(attributes["gcp.http_request"]["referer"], body["http_request_referer"]) where body["http_request_referer"] != nil
+          - delete_key(attributes["gcp.http_request"], "referer") where (attributes["gcp.http_request"] != nil and attributes["gcp.http_request"]["referer"] != nil and IsMatch(body["http_request_referer"], "^-$"))
+          - delete_key(body, "http_request_remoteIp")
+          - delete_key(body, "http_request_requestMethod")
+          - delete_key(body, "http_request_requestUrl")
+          - delete_key(body, "http_request_protocol")
+          - delete_key(body, "http_request_status")
+          - delete_key(body, "http_request_responseSize")
+          - delete_key(body, "http_request_referer")
+          - delete_key(body, "http_request_userAgent")
+          - delete_key(body, "time")
+          - delete_key(body, "host") where (body["host"] == nil or IsMatch(body["host"], "^-$"))
+          - delete_key(body, "user") where (body["user"] == nil or IsMatch(body["user"], "^-$"))
+          - delete_key(body, "gzip_ratio") where (body["gzip_ratio"] == nil or body["gzip_ratio"] == "" or IsMatch(body["gzip_ratio"], "^-$"))
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/nginx_access")
+          - set(attributes["gcp.log_name"], "nginx_access")
+
+  transform/nginx_error:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body["pid"], Int(body["pid"])) where body["pid"] != nil and body["pid"] != ""
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil and body["tid"] != ""
+          - set(body["connection"], Int(body["connection"])) where body["connection"] != nil and body["connection"] != ""
+          - set(severity_text, "EMERGENCY") where body["level"] == "emerg"
+          - set(severity_text, "ALERT") where body["level"] == "alert"
+          - set(severity_text, "CRITICAL") where body["level"] == "crit"
+          - set(severity_text, "ERROR") where body["level"] == "error"
+          - set(severity_text, "WARNING") where body["level"] == "warn"
+          - set(severity_text, "NOTICE") where body["level"] == "notice"
+          - set(severity_text, "INFO") where body["level"] == "info"
+          - set(severity_text, "DEBUG") where body["level"] == "debug"
+          - set(severity_number, 0) where severity_text != ""
+          - delete_key(body, "time")
+          - delete_key(body, "connection") where (body["connection"] == nil or body["connection"] == "")
+          - delete_key(body, "client") where (body["client"] == nil or body["client"] == "")
+          - delete_key(body, "server") where (body["server"] == nil or body["server"] == "")
+          - delete_key(body, "request") where (body["request"] == nil or body["request"] == "")
+          - delete_key(body, "subrequest") where (body["subrequest"] == nil or body["subrequest"] == "")
+          - delete_key(body, "upstream") where (body["upstream"] == nil or body["upstream"] == "")
+          - delete_key(body, "host") where (body["host"] == nil or body["host"] == "")
+          - delete_key(body, "referer") where (body["referer"] == nil or body["referer"] == "")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/nginx_error")
+          - set(attributes["gcp.log_name"], "nginx_error")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: nginx_access
+
+service:
+  pipelines:
+    logs/nginx_access:
+      receivers: [filelog/nginx_access]
+      processors: [memory_limiter, transform/nginx_access, resourcedetection, batch]
+      exporters: [googlecloud]
+    logs/nginx_error:
+      receivers: [filelog/nginx_error]
+      processors: [memory_limiter, transform/nginx_error, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/nginx:
+      receivers: [nginx]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]

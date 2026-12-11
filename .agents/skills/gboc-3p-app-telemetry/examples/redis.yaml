@@ -1,0 +1,107 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Redis: server log plus native receiver metrics, shaped to match the Ops
+# Agent's redis log entries and redis metric types.
+#
+# Parameters (environment variables of the collector service):
+#   GBOC_REDIS_LOG       log path or glob (default /var/log/redis/redis-server.log)
+#   GBOC_REDIS_ENDPOINT  host:port        (default 127.0.0.1:6379)
+# The validated instance had no password. If yours requires one, add
+# "password: ${env:GBOC_REDIS_PASSWORD}" to the redis receiver and keep the
+# value in a root-only environment file.
+#
+# tls.insecure is true because the validated connection is loopback-only.
+#
+# Build support and validation status: ../references/compatibility-and-limitations.md
+# Log collection starts at the end of each file and keeps no checkpoint, so
+# lines written while the collector is stopped are not collected. This is the
+# behaviour that was validated; see the reference above before changing it.
+receivers:
+  filelog/redis:
+    include:
+      - ${env:GBOC_REDIS_LOG:-/var/log/redis/redis-server.log}
+    start_at: end
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        regex: '^\[?(?P<pid>\d+):?(?P<roleChar>[A-Z])?\]?\s+(?P<time>\d{2}\s+\w+(?:\s+\d{4})?\s+\d{2}:\d{2}:\d{2}\.\d{3})\s+(?P<level>(?:\*|#|-|\.))\s+(?P<message>.*)$'
+        timestamp:
+          parse_from: body.time
+          layout: '%d %b %Y %H:%M:%S.%L'
+
+  redis:
+    endpoint: ${env:GBOC_REDIS_ENDPOINT:-127.0.0.1:6379}
+    collection_interval: 60s
+    transport: tcp
+    tls:
+      insecure: true
+    # The Ops Agent excludes these two metric types (ops-agent apps/redis.go).
+    metrics:
+      redis.commands:
+        enabled: false
+      redis.uptime:
+        enabled: false
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resourcedetection:
+    detectors: [gcp]
+    timeout: 10s
+
+  batch:
+    send_batch_max_size: 200
+    send_batch_size: 200
+    timeout: 5s
+
+  transform/redis:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body["pid"], Int(body["pid"])) where body["pid"] != nil and body["pid"] != ""
+          - set(body["role"], "sentinel") where body["roleChar"] == "X"
+          - set(body["role"], "RDB/AOF_writing_child") where body["roleChar"] == "C"
+          - set(body["role"], "slave") where body["roleChar"] == "S"
+          - set(body["role"], "master") where body["roleChar"] == "M"
+          - set(severity_text, "DEBUG") where body["level"] == "."
+          - set(severity_text, "INFO") where body["level"] == "-"
+          - set(severity_text, "NOTICE") where body["level"] == "*"
+          - set(severity_text, "WARNING") where body["level"] == "#"
+          - set(severity_number, 0) where severity_text != ""
+          - delete_key(body, "time")
+          - delete_key(body, "roleChar") where (body["roleChar"] == nil or body["roleChar"] == "")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/redis")
+          - set(attributes["gcp.log_name"], "redis")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: redis
+
+service:
+  pipelines:
+    logs/redis:
+      receivers: [filelog/redis]
+      processors: [memory_limiter, transform/redis, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/redis:
+      receivers: [redis]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]

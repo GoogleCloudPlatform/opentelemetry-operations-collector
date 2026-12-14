@@ -4,11 +4,11 @@ package metadata
 
 import (
 	"go.opentelemetry.io/collector/component"
-	"go.opentelemetry.io/collector/filter"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/xpdata/xhash"
 	"go.opentelemetry.io/collector/receiver"
+	"go.opentelemetry.io/collector/strmatch"
 	"slices"
 	"time"
 )
@@ -2504,8 +2504,8 @@ type MetricsBuilder struct {
 	metricsCapacity                     int                  // maximum observed number of metrics per resource.
 	metricsBuffer                       pmetric.Metrics      // accumulates metrics data before emitting.
 	buildInfo                           component.BuildInfo  // contains version information.
-	resourceAttributeIncludeFilter      map[string]filter.Filter
-	resourceAttributeExcludeFilter      map[string]filter.Filter
+	resourceAttributeIncludeFilter      map[string]strmatch.Matcher
+	resourceAttributeExcludeFilter      map[string]strmatch.Matcher
 	metricMongodbCacheOperations        metricMongodbCacheOperations
 	metricMongodbCollectionCount        metricMongodbCollectionCount
 	metricMongodbConnectionCount        metricMongodbConnectionCount
@@ -2583,14 +2583,14 @@ func NewMetricsBuilder(mbc MetricsBuilderConfig, settings receiver.Settings, opt
 		metricMongodbOperationTime:          newMetricMongodbOperationTime(mbc.Metrics.MongodbOperationTime),
 		metricMongodbSessionCount:           newMetricMongodbSessionCount(mbc.Metrics.MongodbSessionCount),
 		metricMongodbStorageSize:            newMetricMongodbStorageSize(mbc.Metrics.MongodbStorageSize),
-		resourceAttributeIncludeFilter:      make(map[string]filter.Filter),
-		resourceAttributeExcludeFilter:      make(map[string]filter.Filter),
+		resourceAttributeIncludeFilter:      make(map[string]strmatch.Matcher),
+		resourceAttributeExcludeFilter:      make(map[string]strmatch.Matcher),
 	}
 	if mbc.ResourceAttributes.Database.MetricsInclude != nil {
-		mb.resourceAttributeIncludeFilter["database"] = filter.CreateFilter(mbc.ResourceAttributes.Database.MetricsInclude)
+		mb.resourceAttributeIncludeFilter["database"] = strmatch.New(mbc.ResourceAttributes.Database.MetricsInclude)
 	}
 	if mbc.ResourceAttributes.Database.MetricsExclude != nil {
-		mb.resourceAttributeExcludeFilter["database"] = filter.CreateFilter(mbc.ResourceAttributes.Database.MetricsExclude)
+		mb.resourceAttributeExcludeFilter["database"] = strmatch.New(mbc.ResourceAttributes.Database.MetricsExclude)
 	}
 
 	for _, op := range options {

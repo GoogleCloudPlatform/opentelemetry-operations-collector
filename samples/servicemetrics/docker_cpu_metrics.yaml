@@ -35,18 +35,12 @@ processors:
       new_name: "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_percent_unscaled"
 
   filter/ucp_internal_docker_cpu_usage:
-    metrics:
-      include:
-        match_type: strict
-        metric_names:
-        - "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_time_unscaled"
+    metric_conditions:
+      - metric.name != "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_time_unscaled"
 
   filter/ucp_internal_docker_cpu_percent:
-    metrics:
-      include:
-        match_type: strict
-        metric_names:
-        - "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_percent_unscaled"
+    metric_conditions:
+      - metric.name != "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_percent_unscaled"
 
   # `metricsgenerationprocessor` operates on Gauge metrics only. Our `usage_time` metric is a Cumulative metric.
   # We convert it to Gauge, then scale, then convert back to Cumulative.

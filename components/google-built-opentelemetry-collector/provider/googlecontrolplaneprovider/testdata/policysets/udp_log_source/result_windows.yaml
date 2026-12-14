@@ -1,0 +1,430 @@
+exporters:
+    otlp_grpc/default_gcp_destination:
+        auth:
+            authenticator: googleclientauth/default_gcp_destination
+        balancer_name: pick_first
+        compression: gzip
+        endpoint: telemetry.googleapis.com:443
+        retry_on_failure:
+            enabled: true
+            initial_interval: 5s
+            max_elapsed_time: 5m0s
+            max_interval: 30s
+            multiplier: 1.5
+            randomization_factor: 0.5
+        sending_queue:
+            enabled: false
+        timeout: 5s
+        write_buffer_size: 524288
+extensions:
+    file_storage/googlecontrolplane:
+        create_directory: true
+        directory: C:\ProgramData\Google\OpenTelemetry Collector\storage
+    googleclientauth/default_gcp_destination:
+        project: ""
+        quota_project: ""
+        scopes:
+            - https://www.googleapis.com/auth/cloud-platform
+            - https://www.googleapis.com/auth/logging.write
+            - https://www.googleapis.com/auth/monitoring.write
+            - https://www.googleapis.com/auth/trace.append
+        token_header: authorization
+        token_type: access_token
+    googlecontrolplane: {}
+processors:
+    googlepolicy: {}
+    queue_batch/default_gcp_destination_batch_logs:
+        batch:
+            flush_timeout: 200ms
+            max_size: 4194304
+            min_size: 3670016
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: bytes
+        block_on_overflow: true
+        num_consumers: 10
+        queue_size: 33554432
+        sizer: bytes
+        storage: file_storage/googlecontrolplane
+    queue_batch/default_gcp_destination_batch_logs_default_self_metrics:
+        batch:
+            flush_timeout: 200ms
+            max_size: 4194304
+            min_size: 3670016
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: bytes
+        block_on_overflow: true
+        num_consumers: 10
+        queue_size: 33554432
+        sizer: bytes
+        storage: file_storage/googlecontrolplane
+    queue_batch/default_gcp_destination_batch_metrics:
+        batch:
+            flush_timeout: 200ms
+            max_size: 4194304
+            min_size: 3670016
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: bytes
+        block_on_overflow: true
+        num_consumers: 1
+        queue_size: 33554432
+        sizer: bytes
+    queue_batch/default_gcp_destination_batch_traces:
+        batch:
+            flush_timeout: 200ms
+            max_size: 4194304
+            min_size: 3670016
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: bytes
+        block_on_overflow: true
+        num_consumers: 1
+        queue_size: 33554432
+        sizer: bytes
+    queue_batch/default_gcp_destination_split_logs:
+        batch:
+            flush_timeout: 200ms
+            max_size: 8192
+            min_size: 0
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: items
+        block_on_overflow: true
+        num_consumers: 10
+        queue_size: 10
+        sizer: requests
+        wait_for_result: true
+    queue_batch/default_gcp_destination_split_metrics:
+        batch:
+            flush_timeout: 200ms
+            max_size: 200
+            min_size: 0
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: items
+        block_on_overflow: true
+        num_consumers: 1
+        queue_size: 10
+        sizer: requests
+    queue_batch/default_gcp_destination_split_traces:
+        batch:
+            flush_timeout: 200ms
+            max_size: 8192
+            min_size: 0
+            partition:
+                cache_size: 10000
+                idle_timeout: 1m30s
+            sizer: items
+        block_on_overflow: true
+        num_consumers: 1
+        queue_size: 10
+        sizer: requests
+    resourcedetection/default_self_metrics:
+        detectors:
+            - env
+            - gcp
+            - system
+        override: false
+        system:
+            resource_attributes:
+                host.id:
+                    enabled: true
+                os.type:
+                    enabled: false
+        timeout: 10s
+    resourcedetection/googlecontrolplane:
+        detectors:
+            - env
+            - gcp
+            - system
+        env:
+            attributes:
+                excluded:
+                    - service.*
+                    - k8s.pod.*
+                    - k8s.container.*
+                    - k8s.namespace.*
+                    - k8s.daemonset.*
+                    - k8s.deployment.*
+                    - k8s.replicaset.*
+                    - k8s.statefulset.*
+                    - k8s.job.*
+                    - k8s.cronjob.*
+        override: false
+        system:
+            resource_attributes:
+                host.id:
+                    enabled: true
+                os.type:
+                    enabled: false
+        timeout: 10s
+    transform/default_self_metrics:
+        error_mode: ignore
+        log_statements:
+            - context: resource
+              statements:
+                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+                - delete_key(attributes, "gcp.telemetry_type")
+        metric_statements:
+            - context: resource
+              statements:
+                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+                - delete_key(attributes, "gcp.telemetry_type")
+            - context: datapoint
+              statements:
+                - set(attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil
+                - set(attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil
+                - set(attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil
+    transform/googlecontrolplane:
+        error_mode: ignore
+        log_statements:
+            - context: resource
+              statements:
+                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+        metric_statements:
+            - context: resource
+              statements:
+                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+                - delete_key(attributes, "gcp.telemetry_type")
+        trace_statements:
+            - context: resource
+              statements:
+                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+                - delete_key(attributes, "gcp.telemetry_type")
+receivers:
+    nop/googlecontrolplane: {}
+    otlp/default_self_metrics:
+        protocols:
+            grpc:
+                endpoint: localhost:18888
+                keepalive:
+                    enforcement_policy: {}
+                    server_parameters: {}
+                read_buffer_size: 524288
+                transport: tcp
+    udp_log/googlecontrolplane_v4_0_0_0_0_5514:
+        add_attributes: true
+        listen_address: 0.0.0.0:5514
+        one_log_per_packet: true
+        operators:
+            - field: attributes['network.transport']
+              id: set_network_transport
+              type: add
+              value: udp
+            - field: attributes['net.transport']
+              id: remove_net_transport
+              if: attributes != nil && attributes["net.transport"] != nil
+              type: remove
+            - from: attributes['net.host.ip']
+              id: move_local_address
+              if: attributes != nil && attributes["net.host.ip"] != nil
+              to: attributes['network.local.address']
+              type: move
+            - from: attributes['net.peer.ip']
+              id: move_peer_address
+              if: attributes != nil && attributes["net.peer.ip"] != nil
+              to: attributes['network.peer.address']
+              type: move
+            - field: attributes['network.local.port']
+              id: parse_net_host_port
+              if: attributes != nil && attributes["net.host.port"] != nil
+              type: add
+              value: EXPR(int(attributes["net.host.port"]))
+            - field: attributes['net.host.port']
+              id: remove_net_host_port
+              if: attributes != nil && attributes["net.host.port"] != nil
+              type: remove
+            - field: attributes['network.peer.port']
+              id: parse_net_peer_port
+              if: attributes != nil && attributes["net.peer.port"] != nil
+              type: add
+              value: EXPR(int(attributes["net.peer.port"]))
+            - field: attributes['net.peer.port']
+              id: remove_net_peer_port
+              if: attributes != nil && attributes["net.peer.port"] != nil
+              type: remove
+            - field: attributes['network.local.port']
+              id: parse_server_port
+              if: attributes != nil && attributes["server.port"] != nil
+              type: add
+              value: EXPR(int(attributes["server.port"]))
+            - field: attributes['server.port']
+              id: remove_server_port
+              if: attributes != nil && attributes["server.port"] != nil
+              type: remove
+            - field: attributes['network.peer.port']
+              id: parse_client_port
+              if: attributes != nil && attributes["client.port"] != nil
+              type: add
+              value: EXPR(int(attributes["client.port"]))
+            - field: attributes['client.port']
+              id: remove_client_port
+              if: attributes != nil && attributes["client.port"] != nil
+              type: remove
+        resolve_names: false
+    udp_log/googlecontrolplane_v4_127_0_0_1_1514:
+        add_attributes: true
+        listen_address: 127.0.0.1:1514
+        one_log_per_packet: true
+        operators:
+            - field: attributes['network.transport']
+              id: set_network_transport
+              type: add
+              value: udp
+            - field: attributes['net.transport']
+              id: remove_net_transport
+              if: attributes != nil && attributes["net.transport"] != nil
+              type: remove
+            - from: attributes['net.host.ip']
+              id: move_local_address
+              if: attributes != nil && attributes["net.host.ip"] != nil
+              to: attributes['network.local.address']
+              type: move
+            - from: attributes['net.peer.ip']
+              id: move_peer_address
+              if: attributes != nil && attributes["net.peer.ip"] != nil
+              to: attributes['network.peer.address']
+              type: move
+            - field: attributes['network.local.port']
+              id: parse_net_host_port
+              if: attributes != nil && attributes["net.host.port"] != nil
+              type: add
+              value: EXPR(int(attributes["net.host.port"]))
+            - field: attributes['net.host.port']
+              id: remove_net_host_port
+              if: attributes != nil && attributes["net.host.port"] != nil
+              type: remove
+            - field: attributes['network.peer.port']
+              id: parse_net_peer_port
+              if: attributes != nil && attributes["net.peer.port"] != nil
+              type: add
+              value: EXPR(int(attributes["net.peer.port"]))
+            - field: attributes['net.peer.port']
+              id: remove_net_peer_port
+              if: attributes != nil && attributes["net.peer.port"] != nil
+              type: remove
+            - field: attributes['network.local.port']
+              id: parse_server_port
+              if: attributes != nil && attributes["server.port"] != nil
+              type: add
+              value: EXPR(int(attributes["server.port"]))
+            - field: attributes['server.port']
+              id: remove_server_port
+              if: attributes != nil && attributes["server.port"] != nil
+              type: remove
+            - field: attributes['network.peer.port']
+              id: parse_client_port
+              if: attributes != nil && attributes["client.port"] != nil
+              type: add
+              value: EXPR(int(attributes["client.port"]))
+            - field: attributes['client.port']
+              id: remove_client_port
+              if: attributes != nil && attributes["client.port"] != nil
+              type: remove
+        resolve_names: false
+service:
+    extensions:
+        - googleclientauth/default_gcp_destination
+        - googlecontrolplane
+        - file_storage/googlecontrolplane
+    pipelines:
+        logs/default_self_metrics:
+            exporters:
+                - otlp_grpc/default_gcp_destination
+            processors:
+                - resourcedetection/default_self_metrics
+                - transform/default_self_metrics
+                - queue_batch/default_gcp_destination_batch_logs_default_self_metrics
+                - queue_batch/default_gcp_destination_split_logs
+            receivers:
+                - otlp/default_self_metrics
+        logs/googlecontrolplane:
+            exporters:
+                - otlp_grpc/default_gcp_destination
+            processors:
+                - resourcedetection/googlecontrolplane
+                - transform/googlecontrolplane
+                - googlepolicy
+                - queue_batch/default_gcp_destination_batch_logs
+                - queue_batch/default_gcp_destination_split_logs
+            receivers:
+                - nop/googlecontrolplane
+                - udp_log/googlecontrolplane_v4_0_0_0_0_5514
+                - udp_log/googlecontrolplane_v4_127_0_0_1_1514
+        metrics/default_self_metrics:
+            exporters:
+                - otlp_grpc/default_gcp_destination
+            processors:
+                - resourcedetection/default_self_metrics
+                - transform/default_self_metrics
+                - queue_batch/default_gcp_destination_batch_metrics
+                - queue_batch/default_gcp_destination_split_metrics
+            receivers:
+                - otlp/default_self_metrics
+        metrics/googlecontrolplane:
+            exporters:
+                - otlp_grpc/default_gcp_destination
+            processors:
+                - resourcedetection/googlecontrolplane
+                - transform/googlecontrolplane
+                - googlepolicy
+                - queue_batch/default_gcp_destination_batch_metrics
+                - queue_batch/default_gcp_destination_split_metrics
+            receivers:
+                - nop/googlecontrolplane
+        traces/googlecontrolplane:
+            exporters:
+                - otlp_grpc/default_gcp_destination
+            processors:
+                - resourcedetection/googlecontrolplane
+                - transform/googlecontrolplane
+                - googlepolicy
+                - queue_batch/default_gcp_destination_batch_traces
+                - queue_batch/default_gcp_destination_split_traces
+            receivers:
+                - nop/googlecontrolplane
+    telemetry:
+        logs:
+            encoding: console
+            error_output_paths:
+                - stderr
+            level: info
+            output_paths:
+                - stderr
+            processors:
+                - batch:
+                    exporter:
+                        otlp:
+                            endpoint: http://localhost:18888
+                            insecure: true
+                            protocol: grpc
+            sampling:
+                enabled: true
+                initial: 10
+                thereafter: 100
+                tick: 10s
+        metrics:
+            level: Normal
+            readers:
+                - periodic:
+                    exporter:
+                        otlp:
+                            endpoint: http://localhost:18888
+                            insecure: true
+                            protocol: grpc
+                    interval: 60000
+                    timeout: 30000
+        resource:
+            attributes:
+                - name: service.instance.id
+                  value: 76728b45-8fcf-4cc8-a09e-c67283bfa79c
+                - name: gcp.fleet_id
+                  value: "1234"

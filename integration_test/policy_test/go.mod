@@ -13,6 +13,7 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver v0.166.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.166.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.166.0
 	go.opentelemetry.io/collector/component v1.72.0
 	go.opentelemetry.io/collector/confmap v1.72.0
 	go.opentelemetry.io/collector/confmap/provider/envprovider v1.72.0

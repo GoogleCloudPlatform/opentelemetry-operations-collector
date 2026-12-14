@@ -156,6 +156,7 @@ func buildFuzzTraces(spanName, attrKey, attrVal string, attrFloat float64) ptrac
 	span1.SetName(spanName)
 	span1.SetTraceID(pcommon.TraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}))
 	span1.Attributes().PutStr(attrKey, attrVal)
+	span1.Attributes().PutStr("legacy_env", "staging")
 	span1.Attributes().PutDouble("float_val", attrFloat)
 
 	// Resource 2: Weird / edge-case span (NaN, +-Inf, nested map/slice, empty TraceID)
@@ -286,7 +287,7 @@ func FuzzTransformMetrics(f *testing.F) {
 	})
 }
 
-// FuzzTransformTraces verifies that evaluating 1 to N trace filter and sampling
+// FuzzTransformTraces verifies that evaluating 1 to N trace filter, transform, and sampling
 // policies through Evaluator.TransformTraces never panics and preserves container invariants.
 func FuzzTransformTraces(f *testing.F) {
 	seedCases := []struct {
@@ -296,7 +297,7 @@ func FuzzTransformTraces(f *testing.F) {
 	}{
 		{"single-trace-filter", "drop-span", "drop-span", "env", "prod", 50.0, 1.0},
 		{"filter-and-sampling-combined", "drop-span", "keep-span", "env", "prod", 50.0, 2.0},
-		{"multi-filter-and-sampling", "drop-span", "keep-span", "k", "v", 10.0, 3.0},
+		{"filter-transform-and-sampling", "drop-span", "keep-span", "k", "v", 10.0, 3.0},
 		{"all-combined-weird-values", "", "", "", "", 100.0, math.NaN()},
 	}
 	for _, tc := range seedCases {
@@ -306,6 +307,8 @@ func FuzzTransformTraces(f *testing.F) {
 	f.Fuzz(func(t *testing.T, matchSpan, spanName, attrKey, attrVal string, samplingPct, attrFloat float64) {
 		dropSpanNamePolicy := newDropSpanNameProto("drop-span-name", matchSpan)
 		dropHealthSpanPolicy := newDropSpanNameProto("drop-health-span", "healthcheck")
+		setSpanNamePolicy := newSetSpanNameProto("set-span-name", matchSpan)
+		renameEnvPolicy := newRenameSpanAttrProto("rename-env", "legacy_env", "env")
 		sampleCustomPolicy := newTraceSamplingProto("sample-custom", samplingPct)
 		sampleHalfPolicy := newTraceSamplingProto("sample-half", 50.0)
 
@@ -313,8 +316,8 @@ func FuzzTransformTraces(f *testing.F) {
 		policySets := [][]proto.Message{
 			{dropSpanNamePolicy},
 			{dropSpanNamePolicy, sampleCustomPolicy},
-			{dropSpanNamePolicy, dropHealthSpanPolicy, sampleCustomPolicy},
-			{dropSpanNamePolicy, dropHealthSpanPolicy, sampleCustomPolicy, sampleHalfPolicy},
+			{dropSpanNamePolicy, setSpanNamePolicy, renameEnvPolicy},
+			{dropSpanNamePolicy, dropHealthSpanPolicy, setSpanNamePolicy, renameEnvPolicy, sampleCustomPolicy, sampleHalfPolicy},
 		}
 
 		for _, protos := range policySets {

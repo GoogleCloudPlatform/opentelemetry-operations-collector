@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/metricfilter"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracefilter"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracesampling"
+	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracetransform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -2264,6 +2265,778 @@ func TestEvaluator_LogTransformGlobalStageInterleavingAcrossPolicies(t *testing.
 	assert.False(t, hasLegacy)
 }
 
+func TestEvaluator_TraceTransformAndFilterPass1Pass2(t *testing.T) {
+	// Pass 1 / Pass 2 TraceFilterPolicy: drop spans where span attribute "drop_tag" == "yes".
+	dropTagFilter := mustPolicy(t, &policyv1.TraceFilterPolicy{
+		Id: "drop-tag-yes",
+		Matchers: []*policyv1.TraceMatcher{
+			{
+				Target: &policyv1.TraceFieldSelector{
+					Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"drop_tag"}},
+					},
+				},
+				Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+					Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "yes"}},
+				}},
+			},
+		},
+	})
+
+	// Transform 0: attempts to "rescue" spans with drop_tag == "yes" by overwriting drop_tag="safe".
+	// If Pass 1 were skipped, Span 0 would be mutated to drop_tag="safe" and survive Pass 2.
+	// Because Pass 1 runs before transforms, Span 0 is dropped without ever reaching this transform.
+	rescueDropTag := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "00-rescue-drop-tag",
+		Matchers: []*policyv1.TraceMatcher{
+			{
+				Target: &policyv1.TraceFieldSelector{
+					Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"drop_tag"}},
+					},
+				},
+				Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+					Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "yes"}},
+				}},
+			},
+		},
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"drop_tag"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "safe"}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Transform 1: rename legacy_drop -> drop_tag (triggers Pass 2 drop).
+	renameToDrop := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "01-rename-legacy-drop",
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_drop"}},
+					},
+				},
+				Target: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"drop_tag"}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Transform 2: redact query string in http.url and add routing.tier = "standard".
+	scrubAndTag := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "02-scrub-and-tag",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"routing.tier"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "standard"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+		Redactions: []*policyv1.TraceRedaction{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.url"}},
+					},
+				},
+				Pattern: &policyv1.TraceRedaction_Regex{Regex: `\?.*$`},
+				Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "?[REDACTED]"},
+			},
+		},
+	})
+
+	ev, err := NewEvaluator([]googlepolicy.TransformationPolicy{dropTagFilter, rescueDropTag, renameToDrop, scrubAndTag})
+	require.NoError(t, err)
+
+	// Direct EvalTrace check: Pass 1 drops before any transform mutates drop_tag or adds routing.tier.
+	tdDirect := ptrace.NewTraces()
+	rsDirect := tdDirect.ResourceSpans().AppendEmpty()
+	ssDirect := rsDirect.ScopeSpans().AppendEmpty()
+	sDirect := ssDirect.Spans().AppendEmpty()
+	sDirect.SetName("pass1-direct")
+	sDirect.Attributes().PutStr("drop_tag", "yes")
+	assert.True(t, ev.EvalTrace(TraceContext{
+		Span:     sDirect,
+		Resource: rsDirect.Resource(),
+		Scope:    ssDirect.Scope(),
+	}), "Pass 1 filter must drop span with drop_tag=yes")
+	dtDirect, ok := sDirect.Attributes().Get("drop_tag")
+	require.True(t, ok)
+	assert.Equal(t, "yes", dtDirect.Str(), "Pass 1 drop must prevent 00-rescue-drop-tag from mutating drop_tag")
+	_, hasTierDirect := sDirect.Attributes().Get("routing.tier")
+	assert.False(t, hasTierDirect, "Pass 1 drop must prevent 02-scrub-and-tag from adding routing.tier")
+
+	td := ptrace.NewTraces()
+	ss := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+
+	// Span 0: already has drop_tag="yes" -> dropped in Pass 1 before 00-rescue-drop-tag can rescue it.
+	s0 := ss.Spans().AppendEmpty()
+	s0.SetName("pass1-drop")
+	s0.Attributes().PutStr("drop_tag", "yes")
+
+	// Span 1: has legacy_drop="yes" -> survives Pass 1, renamed to drop_tag="yes", dropped in Pass 2.
+	s1 := ss.Spans().AppendEmpty()
+	s1.SetName("pass2-drop")
+	s1.Attributes().PutStr("legacy_drop", "yes")
+
+	// Span 2: normal span -> survives Pass 1, transformed (redacted + tagged), survives Pass 2.
+	s2 := ss.Spans().AppendEmpty()
+	s2.SetName("keep-transformed")
+	s2.Attributes().PutStr("http.url", "https://api.example.com/v1/users?token=abc")
+
+	ev.TransformTraces(td)
+
+	require.Equal(t, 1, td.ResourceSpans().Len())
+	spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	require.Equal(t, 1, spans.Len())
+	assert.Equal(t, "keep-transformed", spans.At(0).Name())
+	u, ok := spans.At(0).Attributes().Get("http.url")
+	require.True(t, ok)
+	assert.Equal(t, "https://api.example.com/v1/users?[REDACTED]", u.Str())
+	tier, ok := spans.At(0).Attributes().Get("routing.tier")
+	require.True(t, ok)
+	assert.Equal(t, "standard", tier.Str())
+}
+
+func TestEvaluator_TraceTransformStageOrdering(t *testing.T) {
+	traceTarget := func(path ...string) *policyv1.TraceTargetSelector {
+		return &policyv1.TraceTargetSelector{
+			Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: path},
+			},
+		}
+	}
+	traceAttr := func(path ...string) *policyv1.TraceAttributeSelector {
+		return &policyv1.TraceAttributeSelector{
+			Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: path},
+			},
+		}
+	}
+
+	// Assign IDs in reverse of stage order ("a-redact" < "b-remove" < "m-add" / "n-add" < "z-rename")
+	// to prove global stage ordering (rename -> add -> remove -> redact) always takes precedence
+	// over lexicographical policy ID order, while policy ID order breaks ties within a stage.
+	renameLegacy := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "z-rename-legacy",
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source:        traceAttr("legacy_user"),
+				Target:        traceAttr("user_name"),
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+
+	removeTemp := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "b-remove-temp",
+		Removals: []*policyv1.TraceRemoval{
+			{Target: traceAttr("temp_flag")},
+		},
+	})
+
+	// Stage 2 fallback on user_name ("guest-9999", upsert=false) is skipped because Stage 1
+	// ("z-rename-legacy") already populated user_name = "alice-1234".
+	addFallback := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "m-add-fallback",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: traceTarget("user_name"),
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "guest-9999"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+
+	// Within Stage 2, "m-add-1" runs before "m-add-2" even when passed out of order.
+	addWinner1 := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "m-add-1",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: traceTarget("stage_winner"),
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "first"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+	addWinner2 := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "m-add-2",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: traceTarget("stage_winner"),
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "second"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+
+	// Stage 2 adds temp_flag (removed by "b-remove-temp" in Stage 3) and audit.note (redacted by "a-redact-user" in Stage 4).
+	addTempAndAudit := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "n-add-temp-and-audit",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: traceTarget("temp_flag"),
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "to-be-removed"}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+			{
+				Target: traceTarget("audit.note"),
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "token=xyz"}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Stage 4 ("a-redact-user") has the lexicographically earliest ID, yet runs LAST:
+	// - regex redacts digits in user_name -> "alice-[ID]" (proves Rename -> Add -> Redact),
+	// - regex redacts token in audit.note -> "token=[REDACTED]" (proves Add -> Redact).
+	redactUserAndAudit := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "a-redact-user",
+		Redactions: []*policyv1.TraceRedaction{
+			{
+				Target:  traceTarget("user_name"),
+				Pattern: &policyv1.TraceRedaction_Regex{Regex: `\d+`},
+				Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "[ID]"},
+			},
+			{
+				Target:  traceTarget("audit.note"),
+				Pattern: &policyv1.TraceRedaction_Regex{Regex: `token=\w+`},
+				Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "token=[REDACTED]"},
+			},
+		},
+	})
+
+	ev, err := NewEvaluator([]googlepolicy.TransformationPolicy{
+		removeTemp,
+		renameLegacy,
+		addWinner2,
+		addWinner1,
+		addTempAndAudit,
+		addFallback,
+		redactUserAndAudit,
+	})
+	require.NoError(t, err)
+
+	td := ptrace.NewTraces()
+	span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName("GET /profile")
+	span.Attributes().PutStr("legacy_user", "alice-1234")
+
+	ev.TransformTraces(td)
+
+	spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	require.Equal(t, 1, spans.Len())
+
+	_, ok := spans.At(0).Attributes().Get("legacy_user")
+	assert.False(t, ok, "legacy_user must be renamed away in Stage 1")
+
+	userName, ok := spans.At(0).Attributes().Get("user_name")
+	require.True(t, ok)
+	assert.Equal(t, "alice-[ID]", userName.Str(), "Stage 1 rename must beat Stage 2 fallback add and precede Stage 4 redact")
+
+	winner, ok := spans.At(0).Attributes().Get("stage_winner")
+	require.True(t, ok)
+	assert.Equal(t, "first", winner.Str(), "m-add-1 must beat m-add-2 within Stage 2")
+
+	_, ok = spans.At(0).Attributes().Get("temp_flag")
+	assert.False(t, ok, "temp_flag added by n-add-temp-and-audit in Stage 2 must be removed by b-remove-temp in Stage 3")
+
+	auditNote, ok := spans.At(0).Attributes().Get("audit.note")
+	require.True(t, ok)
+	assert.Equal(t, "token=[REDACTED]", auditNote.Str(), "audit.note added by n-add-temp-and-audit in Stage 2 must be redacted by a-redact-user in Stage 4")
+}
+
+func TestEvaluator_TraceTransformGlobalStageInterleavingAndTieBreaking(t *testing.T) {
+	// Policy 1 ("01-first") adds fallback env="default" (Stage 2, upsert=false) and winner="first" (upsert=false).
+	// Policy 2 ("02-second") renames legacy_env -> env (Stage 1) and adds winner="second" (upsert=false).
+	// Stage 1 from 02-second must run before Stage 2 from 01-first, while within Stage 2
+	// 01-first must execute before 02-second even when passed in reverse order to NewEvaluator.
+	policy1 := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "01-first",
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"env"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "default"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"winner"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "first"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+	policy2 := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "02-second",
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_env"}},
+					},
+				},
+				Target: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"env"}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"winner"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "second"}},
+				},
+				UpsertEnabled: proto.Bool(false),
+			},
+		},
+	})
+
+	// Pass out of order: policy2 before policy1.
+	ev, err := NewEvaluator([]googlepolicy.TransformationPolicy{policy2, policy1})
+	require.NoError(t, err)
+
+	td := ptrace.NewTraces()
+	span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.Attributes().PutStr("legacy_env", "staging")
+
+	ev.TransformTraces(td)
+
+	envVal, ok := span.Attributes().Get("env")
+	require.True(t, ok)
+	assert.Equal(t, "staging", envVal.Str(), "Stage 1 rename from 02-second must precede Stage 2 fallback add from 01-first")
+	_, hasLegacy := span.Attributes().Get("legacy_env")
+	assert.False(t, hasLegacy)
+	winnerVal, ok := span.Attributes().Get("winner")
+	require.True(t, ok)
+	assert.Equal(t, "first", winnerVal.Str(), "01-first must win Stage 2 tie-break over 02-second")
+}
+
+func TestEvaluator_TraceTransformPreTransformMatcherIsolation(t *testing.T) {
+	// Invariant 1: Matchers evaluate once against the pre-transform span before Stage 1 mutates anything.
+	legacyRouteMatcher := &policyv1.TraceMatcher{
+		Target: &policyv1.TraceFieldSelector{
+			Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_route"}},
+			},
+		},
+		Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+			Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "/checkout"}},
+		}},
+	}
+	httpRouteMatcher := &policyv1.TraceMatcher{
+		Target: &policyv1.TraceFieldSelector{
+			Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.route"}},
+			},
+		},
+		Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+			Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "/checkout"}},
+		}},
+	}
+
+	policyA := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id:       "01-rename-route",
+		Matchers: []*policyv1.TraceMatcher{legacyRouteMatcher},
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_route"}},
+					},
+				},
+				Target: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.route"}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Policy B also matches legacy_route == "/checkout" and redacts span name in Stage 4 even though Policy A renamed legacy_route away.
+	policyB := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id:       "02-redact-name",
+		Matchers: []*policyv1.TraceMatcher{legacyRouteMatcher},
+		Redactions: []*policyv1.TraceRedaction{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_RecordField{
+						RecordField: policyv1.SpanRecordField_SPAN_RECORD_FIELD_NAME,
+					},
+				},
+				Pattern: &policyv1.TraceRedaction_Regex{Regex: `\d+`},
+				Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "[ID]"},
+			},
+		},
+	})
+
+	// Policy C matches post-rename http.route == "/checkout" and MUST NOT fire.
+	policyC := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id:       "03-must-not-chain",
+		Matchers: []*policyv1.TraceMatcher{httpRouteMatcher},
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"chained"}},
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_BoolValue{BoolValue: true}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Add 18 matching marker policies (> 16) to exercise the matchedBuf overflow path.
+	policies := []googlepolicy.TransformationPolicy{policyA, policyB, policyC}
+	for i := range 18 {
+		policies = append(policies, mustPolicy(t, &policyv1.TraceTransformPolicy{
+			Id:       fmt.Sprintf("10-marker-%02d", i),
+			Matchers: []*policyv1.TraceMatcher{legacyRouteMatcher},
+			Additions: []*policyv1.TraceAddition{
+				{
+					Target: &policyv1.TraceTargetSelector{
+						Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+							SpanAttributePath: &policyv1.AttributePath{Segments: []string{fmt.Sprintf("marker_%02d", i)}},
+						},
+					},
+					Source: &policyv1.TraceAddition_Value{
+						Value: &policyv1.Value{Kind: &policyv1.Value_BoolValue{BoolValue: true}},
+					},
+					UpsertEnabled: proto.Bool(true),
+				},
+			},
+		}))
+	}
+
+	ev, err := NewEvaluator(policies)
+	require.NoError(t, err)
+
+	td := ptrace.NewTraces()
+	span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName("POST /checkout/999")
+	span.Attributes().PutStr("legacy_route", "/checkout")
+
+	ev.TransformTraces(td)
+
+	_, hasLegacy := span.Attributes().Get("legacy_route")
+	assert.False(t, hasLegacy)
+	route, ok := span.Attributes().Get("http.route")
+	require.True(t, ok)
+	assert.Equal(t, "/checkout", route.Str())
+	assert.Equal(t, "POST /checkout/[ID]", span.Name())
+	_, hasChained := span.Attributes().Get("chained")
+	assert.False(t, hasChained)
+	markerLast, ok := span.Attributes().Get("marker_17")
+	require.True(t, ok)
+	assert.True(t, markerLast.Bool())
+}
+
+func TestEvaluator_TraceTransformDecompositionEquivalence(t *testing.T) {
+	// Invariant 2: 1 combined multi-stage policy == 4 single-stage policies == 2 split multi-stage policies,
+	// even when split policy IDs are inverted relative to stage order and stages share keys
+	// (Rename -> Add fallback, Add -> Remove, Add -> Redact, Rename -> Redact).
+	matchers := []*policyv1.TraceMatcher{
+		{
+			Target: &policyv1.TraceFieldSelector{
+				Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_url"}},
+				},
+			},
+			Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Existence{}},
+		},
+	}
+	renameOp := &policyv1.TraceRenaming{
+		Source: &policyv1.TraceAttributeSelector{
+			Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_url"}},
+			},
+		},
+		Target: &policyv1.TraceAttributeSelector{
+			Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.url"}},
+			},
+		},
+		UpsertEnabled: proto.Bool(false),
+	}
+	addOps := []*policyv1.TraceAddition{
+		{
+			// Fallback on http.url (upsert=false): skipped because Stage 1 renamed legacy_url -> http.url.
+			Target: &policyv1.TraceTargetSelector{
+				Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.url"}},
+				},
+			},
+			Source: &policyv1.TraceAddition_Value{
+				Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "fallback"}},
+			},
+			UpsertEnabled: proto.Bool(false),
+		},
+		{
+			// Added in Stage 2, then removed in Stage 3.
+			Target: &policyv1.TraceTargetSelector{
+				Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"debug.raw"}},
+				},
+			},
+			Source: &policyv1.TraceAddition_Value{
+				Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "added-temp"}},
+			},
+			UpsertEnabled: proto.Bool(true),
+		},
+		{
+			// Added in Stage 2, then redacted in Stage 4.
+			Target: &policyv1.TraceTargetSelector{
+				Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"audit.note"}},
+				},
+			},
+			Source: &policyv1.TraceAddition_Value{
+				Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "token=add123"}},
+			},
+			UpsertEnabled: proto.Bool(true),
+		},
+	}
+	removeOp := &policyv1.TraceRemoval{
+		Target: &policyv1.TraceAttributeSelector{
+			Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+				SpanAttributePath: &policyv1.AttributePath{Segments: []string{"debug.raw"}},
+			},
+		},
+	}
+	redactOps := []*policyv1.TraceRedaction{
+		{
+			Target: &policyv1.TraceTargetSelector{
+				Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.url"}},
+				},
+			},
+			Pattern: &policyv1.TraceRedaction_Regex{Regex: `token=\w+`},
+			Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "token=[REDACTED]"},
+		},
+		{
+			Target: &policyv1.TraceTargetSelector{
+				Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+					SpanAttributePath: &policyv1.AttributePath{Segments: []string{"audit.note"}},
+				},
+			},
+			Pattern: &policyv1.TraceRedaction_Regex{Regex: `token=\w+`},
+			Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "token=[REDACTED]"},
+		},
+	}
+
+	makeInput := func() ptrace.Traces {
+		td := ptrace.NewTraces()
+		ss := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+		s0 := ss.Spans().AppendEmpty()
+		s0.SetName("GET /pay")
+		s0.Attributes().PutStr("legacy_url", "https://pay.example.com?token=secret99")
+
+		s1 := ss.Spans().AppendEmpty()
+		s1.SetName("unmatched")
+		s1.Attributes().PutStr("debug.raw", "keep-me")
+		return td
+	}
+
+	evCombined, err := NewEvaluator([]googlepolicy.TransformationPolicy{
+		mustPolicy(t, &policyv1.TraceTransformPolicy{
+			Id:         "01-combined",
+			Matchers:   matchers,
+			Renamings:  []*policyv1.TraceRenaming{renameOp},
+			Additions:  addOps,
+			Removals:   []*policyv1.TraceRemoval{removeOp},
+			Redactions: redactOps,
+		}),
+	})
+	require.NoError(t, err)
+
+	// Inverted IDs ("01-redact" < "02-remove" < "03-add" < "04-rename") ensure split equivalence
+	// relies on global stage ordering rather than ID order.
+	evFour, err := NewEvaluator([]googlepolicy.TransformationPolicy{
+		mustPolicy(t, &policyv1.TraceTransformPolicy{Id: "01-redact", Matchers: matchers, Redactions: redactOps}),
+		mustPolicy(t, &policyv1.TraceTransformPolicy{Id: "02-remove", Matchers: matchers, Removals: []*policyv1.TraceRemoval{removeOp}}),
+		mustPolicy(t, &policyv1.TraceTransformPolicy{Id: "03-add", Matchers: matchers, Additions: addOps}),
+		mustPolicy(t, &policyv1.TraceTransformPolicy{Id: "04-rename", Matchers: matchers, Renamings: []*policyv1.TraceRenaming{renameOp}}),
+	})
+	require.NoError(t, err)
+
+	// Inverted IDs ("01-scrub" < "02-normalize") for the two-policy split.
+	evTwo, err := NewEvaluator([]googlepolicy.TransformationPolicy{
+		mustPolicy(t, &policyv1.TraceTransformPolicy{
+			Id:         "01-scrub",
+			Matchers:   matchers,
+			Removals:   []*policyv1.TraceRemoval{removeOp},
+			Redactions: redactOps,
+		}),
+		mustPolicy(t, &policyv1.TraceTransformPolicy{
+			Id:        "02-normalize",
+			Matchers:  matchers,
+			Renamings: []*policyv1.TraceRenaming{renameOp},
+			Additions: addOps,
+		}),
+	})
+	require.NoError(t, err)
+
+	tdCombined := makeInput()
+	tdFour := makeInput()
+	tdTwo := makeInput()
+
+	evCombined.TransformTraces(tdCombined)
+	evFour.TransformTraces(tdFour)
+	evTwo.TransformTraces(tdTwo)
+
+	spans := tdCombined.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	require.Equal(t, 2, spans.Len())
+	_, hasLegacy := spans.At(0).Attributes().Get("legacy_url")
+	assert.False(t, hasLegacy)
+	_, hasDebug := spans.At(0).Attributes().Get("debug.raw")
+	assert.False(t, hasDebug)
+	urlVal, ok := spans.At(0).Attributes().Get("http.url")
+	require.True(t, ok)
+	assert.Equal(t, "https://pay.example.com?token=[REDACTED]", urlVal.Str())
+	auditVal, ok := spans.At(0).Attributes().Get("audit.note")
+	require.True(t, ok)
+	assert.Equal(t, "token=[REDACTED]", auditVal.Str())
+	unmatchedDebug, ok := spans.At(1).Attributes().Get("debug.raw")
+	require.True(t, ok)
+	assert.Equal(t, "keep-me", unmatchedDebug.Str())
+
+	assert.Equal(t, tdCombined, tdFour)
+	assert.Equal(t, tdCombined, tdTwo)
+}
+
+func TestEvaluator_TraceTransformBeforeTraceSampling(t *testing.T) {
+	// Transform renames legacy_env -> env.
+	renameEnv := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "01-rename-env",
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"legacy_env"}},
+					},
+				},
+				Target: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"env"}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	})
+
+	// Sampling policy samples non-prod spans (env != "prod") at a tiny rate (0.0001%).
+	sampleNonProd := mustPolicy(t, &policyv1.TraceSamplingPolicy{
+		Id:              "02-sample-non-prod",
+		SamplingPercent: 0.0001,
+		Matchers: []*policyv1.TraceMatcher{
+			{
+				Target: &policyv1.TraceFieldSelector{
+					Target: &policyv1.TraceFieldSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"env"}},
+					},
+				},
+				Predicate: &policyv1.Predicate{Kind: &policyv1.Predicate_Equality{
+					Equality: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: "prod"}},
+				}},
+				Negated: true,
+			},
+		},
+	})
+
+	ev, err := NewEvaluator([]googlepolicy.TransformationPolicy{renameEnv, sampleNonProd})
+	require.NoError(t, err)
+
+	// TraceID with low randomness (0x00000000000001) would be dropped at 0.0001% if sampled.
+	var lowRandTraceID pcommon.TraceID
+	lowRandTraceID[15] = 1
+
+	td := ptrace.NewTraces()
+	ss := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+
+	// Span 0: legacy_env="prod" -> renamed to env="prod" BEFORE sampling -> exempt from non-prod sampling -> KEPT.
+	sProd := ss.Spans().AppendEmpty()
+	sProd.SetName("prod-span")
+	sProd.SetTraceID(lowRandTraceID)
+	sProd.Attributes().PutStr("legacy_env", "prod")
+
+	// Span 1: legacy_env="staging" -> renamed to env="staging" -> matched by sampleNonProd -> DROPPED.
+	sStaging := ss.Spans().AppendEmpty()
+	sStaging.SetName("staging-span")
+	sStaging.SetTraceID(lowRandTraceID)
+	sStaging.Attributes().PutStr("legacy_env", "staging")
+
+	ev.TransformTraces(td)
+
+	require.Equal(t, 1, td.ResourceSpans().Len())
+	spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	require.Equal(t, 1, spans.Len())
+	assert.Equal(t, "prod-span", spans.At(0).Name())
+	envVal, ok := spans.At(0).Attributes().Get("env")
+	require.True(t, ok)
+	assert.Equal(t, "prod", envVal.Str())
+}
+
+func TestEvaluator_InvalidTraceTransformPolicyRejected(t *testing.T) {
+	// An uncompiled zero-value *tracetransform.Policy fails Validate() and must be rejected by NewEvaluator.
+	ev, err := NewEvaluator([]googlepolicy.TransformationPolicy{&tracetransform.Policy{}})
+	require.Error(t, err)
+	assert.Nil(t, ev)
+	assert.ErrorIs(t, err, tracetransform.ErrNilProto)
+}
+
 // --- policy helpers --------------------------------------------------------
 
 // mustPolicy compiles a filter or transform policy proto with its owning
@@ -2288,6 +3061,10 @@ func mustPolicy(t *testing.T, pb proto.Message) googlepolicy.TransformationPolic
 		return pol
 	case *policyv1.TraceFilterPolicy:
 		pol, err := tracefilter.NewPolicyFromProto(p)
+		require.NoError(t, err)
+		return pol
+	case *policyv1.TraceTransformPolicy:
+		pol, err := tracetransform.NewPolicyFromProto(p)
 		require.NoError(t, err)
 		return pol
 	case *policyv1.TraceSamplingPolicy:
@@ -2482,6 +3259,46 @@ func newTraceSamplingProto(id string, percent float64) *policyv1.TraceSamplingPo
 	return &policyv1.TraceSamplingPolicy{
 		Id:              id,
 		SamplingPercent: percent,
+	}
+}
+
+func newSetSpanNameProto(id, value string) *policyv1.TraceTransformPolicy {
+	return &policyv1.TraceTransformPolicy{
+		Id: id,
+		Additions: []*policyv1.TraceAddition{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_RecordField{
+						RecordField: policyv1.SpanRecordField_SPAN_RECORD_FIELD_NAME,
+					},
+				},
+				Source: &policyv1.TraceAddition_Value{
+					Value: &policyv1.Value{Kind: &policyv1.Value_StringValue{StringValue: value}},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
+	}
+}
+
+func newRenameSpanAttrProto(id, fromAttr, toAttr string) *policyv1.TraceTransformPolicy {
+	return &policyv1.TraceTransformPolicy{
+		Id: id,
+		Renamings: []*policyv1.TraceRenaming{
+			{
+				Source: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{fromAttr}},
+					},
+				},
+				Target: &policyv1.TraceAttributeSelector{
+					Target: &policyv1.TraceAttributeSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{toAttr}},
+					},
+				},
+				UpsertEnabled: proto.Bool(true),
+			},
+		},
 	}
 }
 

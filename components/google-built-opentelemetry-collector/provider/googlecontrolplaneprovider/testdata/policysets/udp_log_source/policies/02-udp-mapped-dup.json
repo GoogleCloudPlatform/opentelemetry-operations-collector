@@ -1,0 +1,5 @@
+{
+  "type": "udp_log_source",
+  "id": "udp_mapped_dup",
+  "listen_address": "[::ffff:127.0.0.1]:1514"
+}

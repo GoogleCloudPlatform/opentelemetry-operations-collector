@@ -1,0 +1,20 @@
+{
+  "type": "trace_filter",
+  "id": "drop-post-transform-internal",
+  "matchers": [
+    {
+      "target": {
+        "span_attribute_path": {
+          "segments": [
+            "route.class"
+          ]
+        }
+      },
+      "predicate": {
+        "equality": {
+          "string_value": "internal-drop"
+        }
+      }
+    }
+  ]
+}

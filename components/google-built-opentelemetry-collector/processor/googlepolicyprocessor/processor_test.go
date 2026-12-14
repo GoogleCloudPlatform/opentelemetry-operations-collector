@@ -612,3 +612,46 @@ func TestReloadPolicies_RecordsPolicyEvaluateErrorEventForFailedPoliciesWithClas
 		"error.type":                 "policy_type_not_found",
 	}, entries[1].ContextMap())
 }
+
+func TestProcessTraces_WithTraceTransformPolicy(t *testing.T) {
+	transformPolicy := mustPolicy(t, &policyv1.TraceTransformPolicy{
+		Id: "redact-http-url",
+		Redactions: []*policyv1.TraceRedaction{
+			{
+				Target: &policyv1.TraceTargetSelector{
+					Target: &policyv1.TraceTargetSelector_SpanAttributePath{
+						SpanAttributePath: &policyv1.AttributePath{Segments: []string{"http.url"}},
+					},
+				},
+				Pattern: &policyv1.TraceRedaction_Regex{Regex: `\?.*$`},
+				Mask:    &policyv1.TraceRedaction_Replacement{Replacement: "?[REDACTED]"},
+			},
+		},
+	})
+
+	ps := &googlepolicy.PolicySet{
+		RevisionID: "rev-trace-transform-1",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			transformPolicy.PolicyName(): {PolicyObj: transformPolicy},
+		},
+	}
+	googlepolicy.SetActivePolicySet(ps)
+	defer googlepolicy.SetActivePolicySet(nil)
+
+	p := newGooglePolicyProcessor(&Config{}, zap.NewNop())
+	require.NoError(t, p.start(context.Background(), componenttest.NewNopHost()))
+	defer func() { _ = p.shutdown(context.Background()) }()
+
+	td := ptrace.NewTraces()
+	span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName("GET /checkout")
+	span.Attributes().PutStr("http.url", "https://example.com/checkout?token=secret")
+
+	out, err := p.processTraces(context.Background(), td)
+	require.NoError(t, err)
+	require.Equal(t, 1, out.ResourceSpans().Len())
+	got := out.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	u, ok := got.Attributes().Get("http.url")
+	require.True(t, ok)
+	assert.Equal(t, "https://example.com/checkout?[REDACTED]", u.Str())
+}

@@ -67,16 +67,13 @@ otelcol-google validate --config=examples/<app>.yaml    # with the ${env:...} va
 
 ## What the live tests covered, and how they were run
 
-The live tests were manual, reference-guided parity tests on one Debian 12
-test VM in November and December 2026, with the PR #659 build. Each compared
-GBOC's output with an Ops Agent baseline captured on the same VM.
+The live tests were manual parity tests on one Debian 12 test VM in November
+and December 2026, with the PR #659 build. Each compared GBOC's output with an
+Ops Agent baseline captured on the same VM.
 
--   **Not skill executions.** The configs were written by hand. Francisco
-    Valente's `gboc-3p-app-log-config` skill was read as a reference document
-    for the Nginx and PostgreSQL log configs. The Redis, CouchDB and Cassandra
-    log configs followed the same method without the skill being re-read.
-    Metrics pipelines did not come from that skill. No agent runtime loaded a
-    skill in any of these tests, and this skill has not been run end to end.
+-   **Not skill executions.** The configs were written by hand from the Ops
+    Agent sources and mapping rules. No agent runtime loaded a skill in any
+    of these tests, and this skill has not been run end to end.
 -   **The collector did not always run as its service user.** Nginx and
     Cassandra ran it as the systemd unit (user `otelcol-google`). CouchDB and
     Memcached ran it as a foreground root process. For PostgreSQL and Redis

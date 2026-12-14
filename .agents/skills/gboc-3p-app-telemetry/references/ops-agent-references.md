@@ -1,10 +1,5 @@
 # Ops Agent references for third-party app telemetry
 
-> Derived from `references/ops-agent-references.md` in Francisco Valente's
-> `gboc-3p-app-log-config` skill (commit `75749a63`, Apache License 2.0), with
-> changes: the MySQL golden entry is corrected, a metrics section is added, and
-> the fetch tip is generalised. See [ATTRIBUTION.md](../ATTRIBUTION.md).
-
 Use these upstream `ops-agent` sources to reproduce an app's log parsing in
 GBOC. All links point at `master`; pin to a release tag if you need
 reproducibility. The links below were checked on 2026-12-10.

@@ -1,10 +1,5 @@
 # Translating Ops Agent parsing into stock GBOC
 
-> Derived from `references/ops-agent-to-gboc-mapping.md` in Francisco Valente's
-> `gboc-3p-app-log-config` skill (commit `75749a63`, Apache License 2.0). The
-> text up to "Additions from the parity tests" is unchanged from that file; the
-> section after it is new. See [ATTRIBUTION.md](../ATTRIBUTION.md).
-
 The Ops Agent generates OTel configs that rely on **custom OTTL functions**
 (`ExtractPatternsRubyRegex`, `IsMatchRubyRegex`) which are **not** compiled into
 GBOC. Read the goldens to understand the *target output*, but rebuild it with

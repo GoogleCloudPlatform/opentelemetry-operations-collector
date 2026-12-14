@@ -317,26 +317,8 @@ curl -sG -H "Authorization: Bearer $TOKEN" "$BASE/timeSeries" \
   --data-urlencode 'view=FULL'
 ```
 
-The token's principal needs `roles/monitoring.viewer`.
-`roles/monitoring.metricWriter`, the usual role of a VM's service account, can
-read descriptors but is refused (`PERMISSION_DENIED`) on `timeSeries`. Never
-print or save the token. Other ways to get one:
-
--   If `gcloud auth print-access-token` is answered with `UNAUTHENTICATED`, the
-    organization restricts the gcloud CLI's own token. Use application-default
-    credentials instead: `gcloud auth application-default login`, then
-    `TOKEN=$(gcloud auth application-default print-access-token)`, adding
-    `-H "x-goog-user-project: PROJECT_ID"` to each request. This path was not
-    verified for this skill.
--   On the VM, a token for its service account comes from the metadata server:
-
-    ```bash
-    TOKEN=$(curl -s -H 'Metadata-Flavor: Google' \
-      http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-    ```
-
--   Or read the same series in Metrics Explorer.
+Never print or save the token. You can also read the same series in Metrics
+Explorer.
 
 Native receivers label their series with their own `instrumentation_source`,
 so Ops Agent and GBOC points for the same metric type are separate series; on

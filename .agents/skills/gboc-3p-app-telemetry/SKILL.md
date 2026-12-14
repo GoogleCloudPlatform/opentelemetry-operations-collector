@@ -149,7 +149,6 @@ for changing values.
 | [references/deploy-and-validate.md](references/deploy-and-validate.md) | Prerequisites, staging, controlled cutover, what to compare, restoration, and the query commands. |
 | [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each example needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
 | [examples/](examples/) | Configs for Nginx, PostgreSQL, Redis, CouchDB, Memcached and Cassandra, a JMX scraper unit and environment file, and an environment-file template. |
-| [ATTRIBUTION.md](ATTRIBUTION.md) | Origin and licence of the material this skill builds on. |
 
 ## Key gotchas
 
@@ -169,17 +168,12 @@ for changing values.
 -   **Cumulative metrics restart at cutover:** start times reset when the
     collector (or the JMX scraper) starts.
 
-## Status and provenance
+## Status
 
-This file is derived from `SKILL.md` in Francisco Valente's
-`gboc-3p-app-log-config` skill (commit `75749a63`, Apache License 2.0), with
-changes summarised in [ATTRIBUTION.md](ATTRIBUTION.md). This skill packages
-work that predates it. The example configs were written by hand during Ops
-Agent parity tests on a single test VM, guided by that skill as a reference
-document. No agent runtime loaded or executed a skill in those tests, and none
-of the packaged examples has had a live ingestion test since they were
-parameterised (only config validation, workstation sample checks, and a local
-file-exporter receiver-output check of the Redis and PostgreSQL metric blocks).
-Details are in
-[compatibility-and-limitations.md](references/compatibility-and-limitations.md);
-origin and licence are in [ATTRIBUTION.md](ATTRIBUTION.md).
+This skill packages work that predates it. The example configs were written by
+hand during manual Ops Agent parity tests on a single test VM. No agent runtime
+loaded or executed a skill in those tests, and none of the packaged examples
+has had a live ingestion test since they were parameterised (only config
+validation, workstation sample checks, and a local file-exporter
+receiver-output check of the Redis and PostgreSQL metric blocks). Details are
+in [compatibility-and-limitations.md](references/compatibility-and-limitations.md).

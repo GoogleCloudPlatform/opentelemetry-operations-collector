@@ -10,10 +10,13 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy v0.167.0
 	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be
 	github.com/google/go-cmp v0.7.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.167.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver v0.167.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.167.0
 	go.opentelemetry.io/collector/component v1.73.0
+	go.opentelemetry.io/collector/component/componenttest v0.167.0
 	go.opentelemetry.io/collector/confmap v1.73.0
 	go.opentelemetry.io/collector/confmap/provider/envprovider v1.73.0
 	go.opentelemetry.io/collector/confmap/provider/fileprovider v1.73.0
@@ -110,7 +113,6 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/coreinternal v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/sampling v0.164.1 // indirect
-	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza v0.167.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/winperfcounters v0.167.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pierrec/lz4/v4 v4.1.35 // indirect
@@ -134,7 +136,6 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/collector/client v1.73.0 // indirect
 	go.opentelemetry.io/collector/component/componentstatus v0.167.0 // indirect
-	go.opentelemetry.io/collector/component/componenttest v0.167.0 // indirect
 	go.opentelemetry.io/collector/config/configauth v1.73.0 // indirect
 	go.opentelemetry.io/collector/config/configcompression v1.73.0 // indirect
 	go.opentelemetry.io/collector/config/configgrpc v1.73.0 // indirect

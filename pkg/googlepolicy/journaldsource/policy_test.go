@@ -107,6 +107,8 @@ func TestPolicy_Evaluate(t *testing.T) {
 
 	journaldCfg, ok := receivers[receiverID.String()].(map[string]any)
 	require.True(t, ok, "journald/googlecontrolplane receiver must be present")
+	assert.Equal(t, false, journaldCfg["convert_to_semantic_conventions"])
+	assert.Equal(t, "debug", journaldCfg["priority"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), journaldCfg["storage"])
 
 	operators, ok := journaldCfg["operators"].([]any)
@@ -117,20 +119,32 @@ func TestPolicy_Evaluate(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "filter", op0["type"])
 	assert.Equal(t, "exclude_collector_logs", op0["id"])
-	assert.Equal(t, collectorLogFilterExpr, op0["expr"])
+	assert.Equal(t,
+		`(body._COMM != nil && body._COMM == "otelcol-google") || `+
+			`(body._SYSTEMD_UNIT != nil && body._SYSTEMD_UNIT == "otelcol-google.service") || `+
+			`(body.SYSLOG_IDENTIFIER != nil && body.SYSLOG_IDENTIFIER == "otelcol-google")`,
+		op0["expr"])
 
 	op1, ok := operators[1].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "severity_parser", op1["type"])
 	assert.Equal(t, "parse_journald_priority", op1["id"])
-	assert.Equal(t, "body.PRIORITY != nil", op1["if"])
+	assert.Equal(t, `type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]`, op1["if"])
 	assert.Equal(t, "body.PRIORITY", op1["parse_from"])
+	assert.Equal(t, "none", op1["preset"])
 	assert.Equal(t, true, op1["overwrite_text"])
 	mapping, ok := op1["mapping"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "0", mapping["fatal"])
-	assert.Equal(t, "6", mapping["info"])
-	assert.Equal(t, "7", mapping["debug"])
+	assert.Equal(t, map[string]any{
+		"fatal":  "0",
+		"error3": "1",
+		"error2": "2",
+		"error":  "3",
+		"warn":   "4",
+		"info2":  "5",
+		"info":   "6",
+		"debug":  "7",
+	}, mapping)
 }
 
 func TestPolicy_Evaluate_InvalidPolicy(t *testing.T) {

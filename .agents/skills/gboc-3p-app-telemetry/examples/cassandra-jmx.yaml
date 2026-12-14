@@ -1,0 +1,249 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Cassandra: logs (identical to cassandra-logs.yaml) plus Cassandra and JVM
+# metrics pushed by the standalone OpenTelemetry JMX Metric Scraper over OTLP
+# gRPC to the loopback receiver below. See ../references/jmx-metrics.md and the
+# scraper files in jmx-scraper/.
+#
+# Parameters (environment variables of the collector service):
+#   GBOC_CASSANDRA_SYSTEM_LOG  default /var/log/cassandra/system*.log
+#   GBOC_CASSANDRA_DEBUG_LOG   default /var/log/cassandra/debug*.log
+#   GBOC_CASSANDRA_GC_LOG      default /var/log/cassandra/gc.log (validated). The Ops
+#                              Agent also reads /var/log/cassandra/gc.log.*.current;
+#                              add it as a second include entry if your JVM writes it.
+#   GBOC_JMX_OTLP_ENDPOINT     default 127.0.0.1:4317; must match
+#                              OTEL_EXPORTER_OTLP_ENDPOINT in the scraper env file
+#
+# The loopback OTLP receiver is unauthenticated: any local process can push
+# metrics through it. Do not bind it to a non-loopback address.
+#
+# Build support and validation status: ../references/compatibility-and-limitations.md
+# Log collection starts at the end of each file and keeps no checkpoint, so
+# lines written while the collector is stopped are not collected. This is the
+# behaviour that was validated; see the reference above before changing it.
+receivers:
+  otlp/cassandra_jmx:
+    protocols:
+      grpc:
+        endpoint: ${env:GBOC_JMX_OTLP_ENDPOINT:-127.0.0.1:4317}
+
+  filelog/cassandra_system:
+    include:
+      - ${env:GBOC_CASSANDRA_SYSTEM_LOG:-/var/log/cassandra/system*.log}
+    start_at: end
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    # Used only so recombine groups lines per source file; removed again below.
+    include_file_path: true
+    operators:
+      # Keep the raw entry in body.message so an entry that does not match the
+      # regex still exports as jsonPayload.message, as with the Ops Agent.
+      - type: move
+        from: body
+        to: body.message
+      - type: recombine
+        combine_field: body.message
+        is_first_entry: 'body.message matches `^[A-Z]+\s+\[[^\]]+\] \d+`'
+        overwrite_with: oldest
+        force_flush_period: 1000ms
+      - type: remove
+        field: 'attributes["log.file.path"]'
+      - type: regex_parser
+        if: 'body.message matches `^(?P<level>[A-Z]+)\s+\[(?P<module>[^\]]+)\]\s+(?P<time>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(?P<message>(?:(?P<javaClass>[\w\.]+):(?P<lineNumber>\d+))?[\S\s]+)`'
+        parse_from: body.message
+        parse_to: body
+        regex: '^(?P<level>[A-Z]+)\s+\[(?P<module>[^\]]+)\]\s+(?P<time>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(?P<message>(?:(?P<javaClass>[\w\.]+):(?P<lineNumber>\d+))?[\S\s]+)'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%d %H:%M:%S,%L'
+
+  filelog/cassandra_debug:
+    include:
+      - ${env:GBOC_CASSANDRA_DEBUG_LOG:-/var/log/cassandra/debug*.log}
+    start_at: end
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    # Used only so recombine groups lines per source file; removed again below.
+    include_file_path: true
+    operators:
+      - type: move
+        from: body
+        to: body.message
+      - type: recombine
+        combine_field: body.message
+        is_first_entry: 'body.message matches `^[A-Z]+\s+\[[^\]]+\] \d+`'
+        overwrite_with: oldest
+        force_flush_period: 1000ms
+      - type: remove
+        field: 'attributes["log.file.path"]'
+      - type: regex_parser
+        if: 'body.message matches `^(?P<level>[A-Z]+)\s+\[(?P<module>[^\]]+)\]\s+(?P<time>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(?P<message>(?:(?P<javaClass>[\w\.]+):(?P<lineNumber>\d+))?[\S\s]+)`'
+        parse_from: body.message
+        parse_to: body
+        regex: '^(?P<level>[A-Z]+)\s+\[(?P<module>[^\]]+)\]\s+(?P<time>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(?P<message>(?:(?P<javaClass>[\w\.]+):(?P<lineNumber>\d+))?[\S\s]+)'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%d %H:%M:%S,%L'
+
+  filelog/cassandra_gc:
+    include:
+      - ${env:GBOC_CASSANDRA_GC_LOG:-/var/log/cassandra/gc.log}
+    start_at: end
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    # Used only so recombine groups lines per source file; removed again below.
+    include_file_path: true
+    operators:
+      - type: move
+        from: body
+        to: body.message
+      - type: recombine
+        combine_field: body.message
+        is_first_entry: 'body.message matches `^\[?\d{4}-\d{2}-\d{2}`'
+        overwrite_with: oldest
+        force_flush_period: 1000ms
+      - type: remove
+        field: 'attributes["log.file.path"]'
+      # Java 11+ unified GC log format (the format that was validated).
+      - type: regex_parser
+        if: 'body.message matches `^\[(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}(?:Z|[+-]\d{2}:?\d{2}))\]\s?\[(?P<uptime>\d+\.\d{3,6})s?\]\s?\[(?P<pid>\d+)\]\s?\[(?P<tid>\d+)\]\s?\[(?P<level>\w+)\s?\]\s?(?P<message>(?:Total time for which application threads were stopped: (?P<timeStopped>\d+\.\d+) seconds, Stopping threads took: (?P<timeStopping>\d+\.\d+)[\s\S]*|[\s\S]+))`'
+        parse_from: body.message
+        parse_to: body
+        regex: '^\[(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}(?:Z|[+-]\d{2}:?\d{2}))\]\s?\[(?P<uptime>\d+\.\d{3,6})s?\]\s?\[(?P<pid>\d+)\]\s?\[(?P<tid>\d+)\]\s?\[(?P<level>\w+)\s?\]\s?(?P<message>(?:Total time for which application threads were stopped: (?P<timeStopped>\d+\.\d+) seconds, Stopping threads took: (?P<timeStopping>\d+\.\d+)[\s\S]*|[\s\S]+))'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+      # Pre-Java-11 GC log format.
+      - type: regex_parser
+        if: 'body.message matches `^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}(?:Z|[+-]\d{2}:?\d{2})):\s+(?P<uptime>\d+\.\d{3,6}):\s+(?P<message>(?:Total time for which application threads were stopped: (?P<timeStopped>\d+\.\d+) seconds, Stopping threads took: (?P<timeStopping>\d+\.\d+)[\s\S]*|[\s\S]+))`'
+        parse_from: body.message
+        parse_to: body
+        regex: '^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}(?:Z|[+-]\d{2}:?\d{2})):\s+(?P<uptime>\d+\.\d{3,6}):\s+(?P<message>(?:Total time for which application threads were stopped: (?P<timeStopped>\d+\.\d+) seconds, Stopping threads took: (?P<timeStopping>\d+\.\d+)[\s\S]*|[\s\S]+))'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resourcedetection:
+    detectors: [gcp]
+    timeout: 10s
+
+  batch:
+    send_batch_max_size: 200
+    send_batch_size: 200
+    timeout: 5s
+
+  transform/cassandra_system:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - delete_key(body, "javaClass") where body["javaClass"] == ""
+          - delete_key(body, "lineNumber") where body["lineNumber"] == ""
+          - set(body["lineNumber"], Int(body["lineNumber"])) where body["lineNumber"] != nil
+          - delete_key(body, "time")
+          - set(severity_text, "TRACE") where body["level"] == "TRACE"
+          - set(severity_text, "DEBUG") where body["level"] == "DEBUG"
+          - set(severity_text, "INFO") where body["level"] == "INFO"
+          - set(severity_text, "ERROR") where body["level"] == "ERROR"
+          - set(severity_text, "WARNING") where body["level"] == "WARN"
+          - set(severity_number, 0) where severity_text != ""
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/cassandra_system")
+          - set(attributes["gcp.log_name"], "cassandra_system")
+
+  transform/cassandra_debug:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - delete_key(body, "javaClass") where body["javaClass"] == ""
+          - delete_key(body, "lineNumber") where body["lineNumber"] == ""
+          - set(body["lineNumber"], Int(body["lineNumber"])) where body["lineNumber"] != nil
+          - delete_key(body, "time")
+          - set(severity_text, "TRACE") where body["level"] == "TRACE"
+          - set(severity_text, "DEBUG") where body["level"] == "DEBUG"
+          - set(severity_text, "INFO") where body["level"] == "INFO"
+          - set(severity_text, "ERROR") where body["level"] == "ERROR"
+          - set(severity_text, "WARNING") where body["level"] == "WARN"
+          - set(severity_number, 0) where severity_text != ""
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/cassandra_debug")
+          - set(attributes["gcp.log_name"], "cassandra_debug")
+
+  transform/cassandra_gc:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - delete_key(body, "timeStopped") where body["timeStopped"] == ""
+          - delete_key(body, "timeStopping") where body["timeStopping"] == ""
+          - set(body["uptime"], Double(body["uptime"])) where body["uptime"] != nil
+          - set(body["pid"], Int(body["pid"])) where body["pid"] != nil
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil
+          - set(body["timeStopped"], Double(body["timeStopped"])) where body["timeStopped"] != nil
+          - set(body["timeStopping"], Double(body["timeStopping"])) where body["timeStopping"] != nil
+          - delete_key(body, "time")
+          - set(severity_text, "TRACE") where body["level"] == "develop"
+          - set(severity_text, "TRACE") where body["level"] == "trace"
+          - set(severity_text, "DEBUG") where body["level"] == "debug"
+          - set(severity_text, "INFO") where body["level"] == "info"
+          - set(severity_text, "ERROR") where body["level"] == "error"
+          - set(severity_text, "WARNING") where body["level"] == "warning"
+          - set(severity_number, 0) where severity_text != ""
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/cassandra_gc")
+          - set(attributes["gcp.log_name"], "cassandra_gc")
+
+  metric_start_time:
+    strategy: subtract_initial_point
+
+  transform/cassandra_metrics:
+    metric_statements:
+      - context: scope
+        statements:
+          - set(scope.name, "agent.googleapis.com/cassandra")
+          - set(scope.version, "1.0")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: cassandra_system
+    metric:
+      prefix: workload.googleapis.com
+      service_resource_labels: false
+      instrumentation_library_labels: true
+      skip_create_descriptor: true
+
+service:
+  pipelines:
+    logs/cassandra_system:
+      receivers: [filelog/cassandra_system]
+      processors: [memory_limiter, transform/cassandra_system, resourcedetection, batch]
+      exporters: [googlecloud]
+    logs/cassandra_debug:
+      receivers: [filelog/cassandra_debug]
+      processors: [memory_limiter, transform/cassandra_debug, resourcedetection, batch]
+      exporters: [googlecloud]
+    logs/cassandra_gc:
+      receivers: [filelog/cassandra_gc]
+      processors: [memory_limiter, transform/cassandra_gc, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/cassandra:
+      receivers: [otlp/cassandra_jmx]
+      processors: [memory_limiter, metric_start_time, resourcedetection, transform/cassandra_metrics, batch]
+      exporters: [googlecloud]

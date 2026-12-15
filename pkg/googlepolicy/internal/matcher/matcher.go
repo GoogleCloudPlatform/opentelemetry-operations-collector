@@ -33,7 +33,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -794,8 +793,11 @@ func CompileStringRedactor(regexPattern, replacement string) (func(string) (stri
 			return replacement, true
 		}, nil
 	}
-	re, err := regexp.Compile(regexPattern)
+	re, err := compileRE2(regexPattern)
 	if err != nil {
+		if errors.Is(err, ErrUnsupportedRE2Syntax) {
+			return nil, fmt.Errorf("unsupported redact regex %q: %w", regexPattern, err)
+		}
 		return nil, fmt.Errorf("invalid redact regex %q: %w", regexPattern, err)
 	}
 	return func(s string) (string, bool) {

@@ -1636,3 +1636,63 @@ func TestMutationScope_ReadOnlyParentsAndSubfieldsPreserved(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "link-secret", lnkURL.Str())
 }
+
+func TestTraceRedactionRE2Compatibility(t *testing.T) {
+	t.Run("unsupported valid RE2 returns ErrPolicyUnsupportedRegex and isolates in FailedPolicies", func(t *testing.T) {
+		unsupported := &policyv1.TraceTransformPolicy{
+			Id:         "p-trace-unsupported",
+			Redactions: redactOps(traceTargetAttr("http.url"), `(?P<α>abc)`, "X"),
+		}
+		_, err := NewPolicyFromProto(unsupported)
+		require.ErrorIs(t, err, googlepolicy.ErrPolicyUnsupportedRegex)
+
+		ps, err := googlepolicy.MakePolicySetFromProtos("test-ps", "rev1", []proto.Message{unsupported})
+		require.Error(t, err)
+		assert.Empty(t, ps.Policies)
+		require.Len(t, ps.FailedPolicies, 1)
+		assert.Equal(t, googlepolicy.PolicyClassTransformation, ps.FailedPolicies[0].Class)
+		assert.ErrorIs(t, ps.FailedPolicies[0].Err, googlepolicy.ErrPolicyUnsupportedRegex)
+	})
+
+	t.Run("unsupported RE2 does not mask invalid redaction, immutable target, or matcher", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			policy *policyv1.TraceTransformPolicy
+		}{
+			{
+				name: "later invalid regex",
+				policy: &policyv1.TraceTransformPolicy{
+					Id: "p-trace-mixed",
+					Redactions: []*policyv1.TraceRedaction{
+						{Target: traceTargetAttr("a"), Pattern: &policyv1.TraceRedaction_Regex{Regex: `\C`}},
+						{Target: traceTargetAttr("b"), Pattern: &policyv1.TraceRedaction_Regex{Regex: `\p{ASCII}`}},
+					},
+				},
+			},
+			{
+				name: "immutable record field target",
+				policy: &policyv1.TraceTransformPolicy{
+					Id:         "p-trace-immutable",
+					Redactions: redactOps(traceTargetRecordField(policyv1.SpanRecordField_SPAN_RECORD_FIELD_TRACE_ID), `\C`, "X"),
+				},
+			},
+			{
+				name: "invalid matcher",
+				policy: &policyv1.TraceTransformPolicy{
+					Id: "p-trace-bad-matcher",
+					Matchers: []*policyv1.TraceMatcher{
+						{Target: spanAttrTarget("a")},
+					},
+					Redactions: redactOps(traceTargetAttr("a"), `(?P<α>abc)`, "X"),
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := NewPolicyFromProto(tc.policy)
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, googlepolicy.ErrPolicyUnsupportedRegex)
+			})
+		}
+	})
+}

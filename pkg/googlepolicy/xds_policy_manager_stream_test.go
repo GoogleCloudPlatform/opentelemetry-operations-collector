@@ -1709,3 +1709,184 @@ func TestXDSPolicyManager_DoesNotFallBackAfterV1Response(t *testing.T) {
 	assert.Equal(t, []string{testResourceName}, req.GetResourceNames())
 	assert.False(t, m.useLegacyXDS())
 }
+
+func TestXDSPolicyManager_UnsupportedRE2FailsOpenWithoutNACK(t *testing.T) {
+	resetActivePolicySet(t)
+
+	const driverType = "test_log_transform_re2"
+	protoName := (&policyv1.LogTransformPolicy{}).ProtoReflect().Descriptor().FullName()
+	require.NoError(t, RegisterPolicyDriver(driverType, ProtoDriver[*policyv1.LogTransformPolicy]{
+		Class: PolicyClassTransformation,
+		New: func(pb *policyv1.LogTransformPolicy) (Policy, error) {
+			var regex string
+			if reds := pb.GetRedactions(); len(reds) > 0 {
+				regex = reds[0].GetRegex()
+			}
+			switch regex {
+			case "unsupported", "unsupported-alt":
+				return nil, ErrPolicyUnsupportedRegex
+			case "invalid":
+				return nil, errors.New("invalid regex syntax")
+			default:
+				return &mockTransformationPolicy{name: pb.GetId(), signals: []Signal{SignalLogs}}, nil
+			}
+		},
+	}))
+	t.Cleanup(func() {
+		delete(policyRegistry, driverType)
+		delete(policyProtoRegistry, protoName)
+	})
+
+	mustAny := func(id, regex string) *anypb.Any {
+		t.Helper()
+		pb := &policyv1.LogTransformPolicy{Id: id}
+		if regex != "" {
+			pb.Redactions = []*policyv1.LogRedaction{
+				{Pattern: &policyv1.LogRedaction_Regex{Regex: regex}},
+			}
+		}
+		a, err := anypb.New(pb)
+		require.NoError(t, err)
+		return a
+	}
+
+	responses := make(chan *discoveryv3.DiscoveryRequest, 8)
+	rev1Checked := make(chan struct{})
+	srv := &fakeADSServer{streamOpened: make(chan struct{}, 8)}
+	srv.handlers = []func(discoveryv3.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error{
+		func(stream discoveryv3.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error {
+			if _, err := srv.recv(stream); err != nil {
+				return err
+			}
+			steps := []struct {
+				version  string
+				nonce    string
+				policies []*anypb.Any
+				waitCh   <-chan struct{}
+			}{
+				// 1. Mixed valid + unsupported RE2 -> ACKed, skipping only the unsupported policy.
+				{"rev-1", "n-1", []*anypb.Any{mustAny("valid-policy", ""), mustAny("unsupported-re2", "unsupported")}, rev1Checked},
+				// 2. Unsupported RE2 + truly invalid policy -> NACKed atomically, keeping rev-1.
+				{"rev-2", "n-2", []*anypb.Any{mustAny("unsupported-re2", "unsupported"), mustAny("invalid-policy", "invalid")}, nil},
+				// 3. Unsupported RE2 + valid policy sharing the same ID -> NACKed on conflict.
+				{"rev-3", "n-3", []*anypb.Any{mustAny("dup-id", "unsupported"), mustAny("dup-id", "")}, nil},
+				// 4. Unsupported RE2 + invalid policy sharing the same ID -> NACKed atomically.
+				{"rev-4", "n-4", []*anypb.Any{mustAny("dup-bad", "unsupported"), mustAny("dup-bad", "invalid")}, nil},
+				// 5. Two differing unsupported RE2 policies sharing the same ID -> NACKed on conflict.
+				{"rev-5", "n-5", []*anypb.Any{mustAny("dup-unsup", "unsupported"), mustAny("dup-unsup", "unsupported-alt")}, nil},
+				// 6. Two identical unsupported RE2 policies sharing the same ID -> ACKed.
+				{"rev-6", "n-6", []*anypb.Any{mustAny("valid-policy", ""), mustAny("dup-same", "unsupported"), mustAny("dup-same", "unsupported")}, nil},
+				// 7. Unsupported-only revision -> ACKed (does not stall rollout).
+				{"rev-7", "n-7", []*anypb.Any{mustAny("unsupported-re2", "unsupported")}, nil},
+			}
+			for _, st := range steps {
+				if err := stream.Send(&discoveryv3.DiscoveryResponse{
+					VersionInfo: st.version,
+					Nonce:       st.nonce,
+					TypeUrl:     xdsPolicyTypeURL,
+					Resources:   []*anypb.Any{collectorResource(t, st.version, st.policies...)},
+				}); err != nil {
+					return err
+				}
+				req, err := srv.recv(stream)
+				if err != nil {
+					return err
+				}
+				responses <- req
+				if st.waitCh != nil {
+					select {
+					case <-st.waitCh:
+					case <-stream.Context().Done():
+						return stream.Context().Err()
+					}
+				}
+			}
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		},
+	}
+
+	core, logs := observer.New(zapcore.InfoLevel)
+	m := newTestManager(t, startFakeADSServer(t, srv))
+	m.logger = zap.New(core)
+	m.initialSyncTimeout = 5 * time.Second
+	require.NoError(t, m.Start())
+	t.Cleanup(func() { require.NoError(t, m.Stop()) })
+
+	nextResp := func() *discoveryv3.DiscoveryRequest {
+		t.Helper()
+		select {
+		case r := <-responses:
+			return r
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for DiscoveryRequest")
+			return nil
+		}
+	}
+
+	r1 := nextResp()
+	assert.Nil(t, r1.GetErrorDetail(), "rev-1 with unsupported RE2 must be ACKed")
+	assert.Equal(t, "rev-1", r1.GetVersionInfo())
+	assert.Equal(t, "n-1", r1.GetResponseNonce())
+
+	require.Eventually(t, func() bool {
+		ps := ActivePolicySet()
+		return ps != nil && ps.RevisionID == "rev-1"
+	}, 2*time.Second, 10*time.Millisecond)
+	ps1 := ActivePolicySet()
+	assert.Contains(t, ps1.Policies, "valid-policy")
+	assert.NotContains(t, ps1.Policies, "unsupported-re2")
+	require.Len(t, ps1.FailedPolicies, 1)
+	assert.Equal(t, "unsupported-re2", ps1.FailedPolicies[0].ID)
+	assert.ErrorIs(t, ps1.FailedPolicies[0].Err, ErrPolicyUnsupportedRegex)
+	close(rev1Checked)
+
+	r2 := nextResp()
+	require.NotNil(t, r2.GetErrorDetail(), "rev-2 mixing unsupported RE2 and invalid policy must be NACKed")
+	assert.Equal(t, "rev-1", r2.GetVersionInfo())
+	assert.Equal(t, "n-2", r2.GetResponseNonce())
+
+	r3 := nextResp()
+	require.NotNil(t, r3.GetErrorDetail(), "rev-3 with unsupported RE2 colliding with a valid policy ID must be NACKed")
+	assert.Equal(t, "rev-1", r3.GetVersionInfo())
+	assert.Equal(t, "n-3", r3.GetResponseNonce())
+
+	r4 := nextResp()
+	require.NotNil(t, r4.GetErrorDetail(), "rev-4 with unsupported RE2 colliding with an invalid policy ID must be NACKed")
+	assert.Equal(t, "rev-1", r4.GetVersionInfo())
+	assert.Equal(t, "n-4", r4.GetResponseNonce())
+
+	r5 := nextResp()
+	require.NotNil(t, r5.GetErrorDetail(), "rev-5 with differing unsupported RE2 policies sharing an ID must be NACKed")
+	assert.Contains(t, r5.GetErrorDetail().GetMessage(), ErrDuplicatePolicyID.Error())
+	assert.Equal(t, "rev-1", r5.GetVersionInfo())
+	assert.Equal(t, "n-5", r5.GetResponseNonce())
+
+	r6 := nextResp()
+	assert.Nil(t, r6.GetErrorDetail(), "rev-6 with identical unsupported RE2 duplicate policies must be ACKed")
+	assert.Equal(t, "rev-6", r6.GetVersionInfo())
+	assert.Equal(t, "n-6", r6.GetResponseNonce())
+
+	r7 := nextResp()
+	assert.Nil(t, r7.GetErrorDetail(), "rev-7 containing only unsupported RE2 must be ACKed")
+	assert.Equal(t, "rev-7", r7.GetVersionInfo())
+	assert.Equal(t, "n-7", r7.GetResponseNonce())
+
+	require.Eventually(t, func() bool {
+		ps := ActivePolicySet()
+		if ps == nil || ps.RevisionID != "rev-7" || len(ps.Policies) != 0 || len(ps.FailedPolicies) != 1 {
+			return false
+		}
+		applied := logs.FilterMessage("Applied xDS policy set").All()
+		return len(applied) > 0 && applied[len(applied)-1].ContextMap()["version"] == "rev-7"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	ps7 := ActivePolicySet()
+	assert.Equal(t, "unsupported-re2", ps7.FailedPolicies[0].ID)
+	assert.ErrorIs(t, ps7.FailedPolicies[0].Err, ErrPolicyUnsupportedRegex)
+	assert.NotEmpty(t, logs.FilterMessage("xDS revision contains policies with unsupported RE2 regex syntax; failing open for affected policies").All())
+	assert.NotEmpty(t, logs.FilterMessage("All policies in xDS revision were skipped due to unsupported RE2 regex syntax, clearing the active policy set").All())
+	applied := logs.FilterMessage("Applied xDS policy set").All()
+	require.NotEmpty(t, applied)
+	assert.Equal(t, int64(1), applied[len(applied)-1].ContextMap()["skipped_policies"])
+}

@@ -2833,6 +2833,7 @@ func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {
 	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "60s", hmCfg["collection_interval"])
+	assert.Equal(t, "5s", hmCfg["initial_delay"])
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)
@@ -2907,6 +2908,7 @@ func TestRetrieve_MultipleHostMetricsSourcePoliciesConsolidated(t *testing.T) {
 	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "30s", hmCfg["collection_interval"])
+	assert.Equal(t, "5s", hmCfg["initial_delay"])
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)

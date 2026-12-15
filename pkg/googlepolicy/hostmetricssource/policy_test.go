@@ -179,6 +179,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 		require.True(t, ok, "hostmetrics/googlecontrolplane receiver must be present")
 
 		assert.Equal(t, "60s", hmCfg["collection_interval"])
+		assert.Equal(t, "5s", hmCfg["initial_delay"])
 
 		scrapers, ok := hmCfg["scrapers"].(map[string]any)
 		require.True(t, ok, "scrapers key must be a map")
@@ -206,6 +207,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 		receivers := raw["receivers"].(map[string]any)
 		hmCfg := receivers[receiverID.String()].(map[string]any)
 		assert.Equal(t, "15s", hmCfg["collection_interval"])
+		assert.Equal(t, "5s", hmCfg["initial_delay"])
 	})
 }
 

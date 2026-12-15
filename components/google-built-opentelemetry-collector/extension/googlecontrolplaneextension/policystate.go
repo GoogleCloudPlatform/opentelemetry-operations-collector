@@ -105,15 +105,51 @@ var (
 // PolicySetID (ps.PolicySetID != "") is reported even when len(ps.Policies) == 0
 // so rollout convergence can distinguish a collector running an empty policy set
 // revision from an unconfigured collector.
+//
+// When the policy set contains transformation policies, every signal they
+// target must have a running googlepolicy processor in its canonical
+// "<signal>/googlecontrolplane" pipeline. Otherwise it is treated as inactive
+// so gcp.policy.set.active reports -1 instead of advertising unenforced
+// transformation policies as active.
 func (registrySource) ActivePolicySet() PolicySetState {
 	ps := googlepolicy.ActivePolicySet()
 	if ps == nil || (ps.PolicySetID == "" && len(ps.Policies) == 0) {
+		return PolicySetState{}
+	}
+	if !hasRequiredProcessors(ps) {
 		return PolicySetState{}
 	}
 	return PolicySetState{
 		ID:       ps.PolicySetID,
 		Revision: ps.RevisionID,
 	}
+}
+
+func hasRequiredProcessors(ps *googlepolicy.PolicySet) bool {
+	var checked map[googlepolicy.Signal]bool
+	for _, p := range ps.LoadPoliciesOfClass(googlepolicy.PolicyClassTransformation) {
+		tp, ok := p.(googlepolicy.TransformationPolicy)
+		if !ok {
+			return false
+		}
+		signals := tp.TargetSignals()
+		if len(signals) == 0 {
+			return false
+		}
+		for _, sig := range signals {
+			if checked[sig] {
+				continue
+			}
+			if !googlepolicy.HasActiveProcessor(googlepolicy.CanonicalPipelineID(sig)) {
+				return false
+			}
+			if checked == nil {
+				checked = make(map[googlepolicy.Signal]bool, 3)
+			}
+			checked[sig] = true
+		}
+	}
+	return true
 }
 
 // IsControlPlaneActive reports whether the control plane policy engine is

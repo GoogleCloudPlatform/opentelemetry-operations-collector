@@ -1651,6 +1651,92 @@ func TestPolicySetActiveSelfMetric(t *testing.T) {
 	}
 }
 
+// TestPolicySetActiveSelfMetric_CanonicalProcessorOverlay checks that replacing
+// processors on a canonical */googlecontrolplane pipeline without keeping
+// googlepolicy causes gcp.policy.set.active to report -1 when the policy set
+// targets that signal (even when non-canonical pipelines still run googlepolicy),
+// while leaving unrelated signals and overlays that keep googlepolicy active.
+func TestPolicySetActiveSelfMetric_CanonicalProcessorOverlay(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+
+	tests := []struct {
+		name         string
+		policyCase   string
+		processors   string
+		wantInactive bool
+	}{
+		{
+			name:         "missing_on_targeted_signal",
+			policyCase:   "drop_by_body_equals",
+			processors:   "[transform/googlecontrolplane]",
+			wantInactive: true,
+		},
+		{
+			name:         "missing_on_unrelated_signal",
+			policyCase:   "metric_drop_by_descriptor_name",
+			processors:   "[transform/googlecontrolplane]",
+			wantInactive: false,
+		},
+		{
+			name:         "retained_in_custom_processors",
+			policyCase:   "drop_by_body_equals",
+			processors:   "[transform/googlecontrolplane, googlepolicy]",
+			wantInactive: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir, policiesDir := stagePoliciesDir(t, tc.policyCase)
+			overlayCfg := fmt.Sprintf(`service:
+  pipelines:
+    logs/googlecontrolplane:
+      processors: %s
+`, tc.processors)
+			overlayPath := filepath.Join(tempDir, "override_processors.yaml")
+			if err := os.WriteFile(overlayPath, []byte(overlayCfg), 0644); err != nil {
+				t.Fatalf("failed to write override_processors.yaml: %v", err)
+			}
+
+			h := startTestHarness(t, otelcolBin, tempDir, policiesDir, overlayPath)
+			// Skip any sample exported before startTestHarness observed the
+			// collector reach StateRunning (after pipeline processors started).
+			batchesBeforeReady := len(h.selfMockSrv.CollectedMetrics())
+			var (
+				value int64
+				attrs map[string]string
+				found bool
+			)
+			waitCondition(10*time.Second, 50*time.Millisecond, func() bool {
+				batches := h.selfMockSrv.CollectedMetrics()
+				if len(batches) <= batchesBeforeReady {
+					return false
+				}
+				value, attrs, found = latestPolicySetActive(batches[batchesBeforeReady:])
+				if !found {
+					return false
+				}
+				return tc.wantInactive || value > 0
+			})
+			h.col.shutdown(t)
+
+			if !found {
+				t.Fatalf("%s was not reported on the self metrics pipeline.\ncollector logs:\n%s", googlecontrolplaneextension.MetricPolicySetActive, h.col.logs())
+			}
+			if tc.wantInactive {
+				if value != -1 {
+					t.Errorf("%s = %d, want -1 when googlepolicy is absent from logs/googlecontrolplane", googlecontrolplaneextension.MetricPolicySetActive, value)
+				}
+			} else if value <= 0 {
+				t.Errorf("%s = %d, want positive integer revision (not -1 or 0)", googlecontrolplaneextension.MetricPolicySetActive, value)
+			}
+			if id, ok := attrs[googlecontrolplaneextension.AttrPolicySetID]; !ok || id != "" {
+				t.Errorf("%s = %q (present=%v), want present and empty; attributes: %v", googlecontrolplaneextension.AttrPolicySetID, id, ok, attrs)
+			}
+		})
+	}
+}
+
 type staticADSServer struct {
 	discoveryv3.UnimplementedAggregatedDiscoveryServiceServer
 	resp *discoveryv3.DiscoveryResponse

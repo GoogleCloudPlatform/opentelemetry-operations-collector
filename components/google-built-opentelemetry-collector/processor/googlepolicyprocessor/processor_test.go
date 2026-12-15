@@ -23,10 +23,14 @@ import (
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
+	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pipeline"
+	"go.opentelemetry.io/collector/processor/processortest"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -654,4 +658,92 @@ func TestProcessTraces_WithTraceTransformPolicy(t *testing.T) {
 	u, ok := got.Attributes().Get("http.url")
 	require.True(t, ok)
 	assert.Equal(t, "https://example.com/checkout?[REDACTED]", u.Str())
+}
+
+func TestProcessor_RegistersActivePipeline(t *testing.T) {
+	factory := NewFactory()
+	cfg := factory.CreateDefaultConfig()
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		signal pipeline.Signal
+		wantID string
+		create func(pipeline.ID) (component.Component, error)
+	}{
+		{
+			name:   "logs",
+			signal: pipeline.SignalLogs,
+			wantID: googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs),
+			create: func(pid pipeline.ID) (component.Component, error) {
+				set := processortest.NewNopSettings(factory.Type())
+				set.PipelineID = pid
+				return factory.CreateLogs(ctx, set, cfg, consumertest.NewNop())
+			},
+		},
+		{
+			name:   "metrics",
+			signal: pipeline.SignalMetrics,
+			wantID: googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics),
+			create: func(pid pipeline.ID) (component.Component, error) {
+				set := processortest.NewNopSettings(factory.Type())
+				set.PipelineID = pid
+				return factory.CreateMetrics(ctx, set, cfg, consumertest.NewNop())
+			},
+		},
+		{
+			name:   "traces",
+			signal: pipeline.SignalTraces,
+			wantID: googlepolicy.CanonicalPipelineID(googlepolicy.SignalTraces),
+			create: func(pid pipeline.ID) (component.Component, error) {
+				set := processortest.NewNopSettings(factory.Type())
+				set.PipelineID = pid
+				return factory.CreateTraces(ctx, set, cfg, consumertest.NewNop())
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pid := pipeline.NewIDWithName(tc.signal, googlepolicy.CanonicalPipelineName)
+			require.False(t, googlepolicy.HasActiveProcessor(tc.wantID))
+
+			p1, err := tc.create(pid)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = p1.Shutdown(ctx) })
+			p2, err := tc.create(pid)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = p2.Shutdown(ctx) })
+
+			// Shutdown before Start must not affect registration state.
+			require.NoError(t, p1.Shutdown(ctx))
+			assert.False(t, googlepolicy.HasActiveProcessor(tc.wantID))
+
+			require.NoError(t, p1.Start(ctx, componenttest.NewNopHost()))
+			require.NoError(t, p2.Start(ctx, componenttest.NewNopHost()))
+			assert.True(t, googlepolicy.HasActiveProcessor(tc.wantID))
+
+			// Double shutdown of p1 must not drop p2's registration.
+			require.NoError(t, p1.Shutdown(ctx))
+			require.NoError(t, p1.Shutdown(ctx))
+			assert.True(t, googlepolicy.HasActiveProcessor(tc.wantID))
+
+			// Stopping p2 clears the pipeline, and restarting p1 registers it again.
+			require.NoError(t, p2.Shutdown(ctx))
+			assert.False(t, googlepolicy.HasActiveProcessor(tc.wantID))
+
+			require.NoError(t, p1.Start(ctx, componenttest.NewNopHost()))
+			assert.True(t, googlepolicy.HasActiveProcessor(tc.wantID))
+			require.NoError(t, p1.Shutdown(ctx))
+			assert.False(t, googlepolicy.HasActiveProcessor(tc.wantID))
+		})
+	}
+
+	t.Run("empty_pipeline_id_ignored", func(t *testing.T) {
+		p, err := factory.CreateLogs(ctx, processortest.NewNopSettings(factory.Type()), cfg, consumertest.NewNop())
+		require.NoError(t, err)
+		require.NoError(t, p.Start(ctx, componenttest.NewNopHost()))
+		assert.False(t, googlepolicy.HasActiveProcessor(""))
+		require.NoError(t, p.Shutdown(ctx))
+	})
 }

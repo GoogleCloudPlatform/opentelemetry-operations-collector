@@ -36,6 +36,19 @@ func (s stubPolicy) PolicyType() string                    { return s.policyType
 func (s stubPolicy) PolicyClass() googlepolicy.PolicyClass { return s.class }
 func (s stubPolicy) Validate() error                       { return nil }
 
+type stubTransformationPolicy struct {
+	stubPolicy
+	signals []googlepolicy.Signal
+}
+
+func (s stubTransformationPolicy) TargetSignals() []googlepolicy.Signal { return s.signals }
+
+func registerProcessor(t *testing.T, pipelineID string) {
+	t.Helper()
+	googlepolicy.RegisterProcessor(pipelineID)
+	t.Cleanup(func() { googlepolicy.UnregisterProcessor(pipelineID) })
+}
+
 func setActivePolicySet(t *testing.T, ps *googlepolicy.PolicySet) {
 	t.Helper()
 	googlepolicy.SetActivePolicySet(ps)
@@ -90,7 +103,11 @@ func TestRegistrySource_EmptyControlPlanePolicySetIsActive(t *testing.T) {
 func TestRegistrySource_ReportsPolicySetIDAndRevision(t *testing.T) {
 	const psName = "projects/demo-project/locations/us-central1/policySets/demo-ps"
 
-	p := stubPolicy{name: psName + "/policies/log-filter-0", policyType: "filter", class: googlepolicy.PolicyClassTransformation}
+	p := stubTransformationPolicy{
+		stubPolicy: stubPolicy{name: psName + "/policies/log-filter-0", policyType: "filter", class: googlepolicy.PolicyClassTransformation},
+		signals:    []googlepolicy.Signal{googlepolicy.SignalLogs},
+	}
+	registerProcessor(t, googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs))
 
 	setActivePolicySet(t, &googlepolicy.PolicySet{
 		PolicySetID: psName,
@@ -115,4 +132,145 @@ func TestRegistrySource_NoPolicySetID(t *testing.T) {
 	})
 
 	assert.Equal(t, PolicySetState{Revision: "rev-file-hash"}, registrySource{}.ActivePolicySet())
+}
+
+func TestRegistrySource_RequiresCanonicalProcessorForTransformationSignals(t *testing.T) {
+	const psName = "projects/demo-project/locations/us-central1/policySets/demo-ps"
+	wantActive := PolicySetState{ID: psName, Revision: "b2c3d479"}
+
+	logFilter := stubTransformationPolicy{
+		stubPolicy: stubPolicy{name: psName + "/policies/log-filter", policyType: "log_filter", class: googlepolicy.PolicyClassTransformation},
+		signals:    []googlepolicy.Signal{googlepolicy.SignalLogs},
+	}
+	metricFilter := stubTransformationPolicy{
+		stubPolicy: stubPolicy{name: psName + "/policies/metric-filter", policyType: "metric_filter", class: googlepolicy.PolicyClassTransformation},
+		signals:    []googlepolicy.Signal{googlepolicy.SignalMetrics},
+	}
+	traceFilter := stubTransformationPolicy{
+		stubPolicy: stubPolicy{name: psName + "/policies/trace-filter", policyType: "trace_filter", class: googlepolicy.PolicyClassTransformation},
+		signals:    []googlepolicy.Signal{googlepolicy.SignalTraces},
+	}
+	logSource := stubPolicy{name: psName + "/policies/filelog", policyType: "filelog_source", class: googlepolicy.PolicyClassSource}
+
+	tests := []struct {
+		name      string
+		policies  []googlepolicy.Policy
+		pipelines []string
+		want      PolicySetState
+	}{
+		{
+			name:     "log policy with no processors is inactive",
+			policies: []googlepolicy.Policy{logFilter},
+			want:     PolicySetState{},
+		},
+		{
+			name:     "log policy with only metrics and traces canonical processors is inactive",
+			policies: []googlepolicy.Policy{logFilter},
+			pipelines: []string{
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalTraces),
+			},
+			want: PolicySetState{},
+		},
+		{
+			name:      "log policy with only non-canonical logs processor is inactive",
+			policies:  []googlepolicy.Policy{logFilter},
+			pipelines: []string{"logs/custom"},
+			want:      PolicySetState{},
+		},
+		{
+			name:      "log policy with canonical logs processor is active",
+			policies:  []googlepolicy.Policy{logFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs)},
+			want:      wantActive,
+		},
+		{
+			name:      "metric policy active when only canonical metrics processor runs",
+			policies:  []googlepolicy.Policy{metricFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics)},
+			want:      wantActive,
+		},
+		{
+			name:      "metric policy inactive when canonical metrics processor is absent",
+			policies:  []googlepolicy.Policy{metricFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs)},
+			want:      PolicySetState{},
+		},
+		{
+			name:      "trace policy inactive when canonical traces processor is absent",
+			policies:  []googlepolicy.Policy{traceFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs)},
+			want:      PolicySetState{},
+		},
+		{
+			name:      "trace policy active when canonical traces processor runs",
+			policies:  []googlepolicy.Policy{traceFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalTraces)},
+			want:      wantActive,
+		},
+		{
+			name:      "multi-signal policy set inactive when one targeted canonical pipeline is missing",
+			policies:  []googlepolicy.Policy{logFilter, metricFilter},
+			pipelines: []string{googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs)},
+			want:      PolicySetState{},
+		},
+		{
+			name:     "multi-signal policy set active when all targeted canonical pipelines run",
+			policies: []googlepolicy.Policy{logFilter, metricFilter},
+			pipelines: []string{
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics),
+			},
+			want: wantActive,
+		},
+		{
+			name:     "source-only policy set active without any processor",
+			policies: []googlepolicy.Policy{logSource},
+			want:     wantActive,
+		},
+		{
+			name: "transformation policy without TransformationPolicy interface fails closed",
+			policies: []googlepolicy.Policy{
+				stubPolicy{name: psName + "/policies/opaque-transform", policyType: "opaque", class: googlepolicy.PolicyClassTransformation},
+			},
+			pipelines: []string{
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalTraces),
+			},
+			want: PolicySetState{},
+		},
+		{
+			name: "transformation policy with empty TargetSignals fails closed",
+			policies: []googlepolicy.Policy{
+				stubTransformationPolicy{
+					stubPolicy: stubPolicy{name: psName + "/policies/empty-signals", policyType: "empty", class: googlepolicy.PolicyClassTransformation},
+				},
+			},
+			pipelines: []string{
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics),
+				googlepolicy.CanonicalPipelineID(googlepolicy.SignalTraces),
+			},
+			want: PolicySetState{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := make(map[string]*googlepolicy.PolicySetEntry, len(tc.policies))
+			for _, p := range tc.policies {
+				entries[p.PolicyName()] = &googlepolicy.PolicySetEntry{PolicyObj: p}
+			}
+			setActivePolicySet(t, &googlepolicy.PolicySet{
+				PolicySetID: psName,
+				RevisionID:  "b2c3d479",
+				Policies:    entries,
+			})
+			for _, pid := range tc.pipelines {
+				registerProcessor(t, pid)
+			}
+			assert.Equal(t, tc.want, registrySource{}.ActivePolicySet())
+		})
+	}
 }

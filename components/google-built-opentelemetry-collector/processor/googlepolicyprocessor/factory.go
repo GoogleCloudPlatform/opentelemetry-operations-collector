@@ -55,6 +55,7 @@ func createTracesProcessor(
 	nextConsumer consumer.Traces,
 ) (processor.Traces, error) {
 	proc := newGooglePolicyProcessor(cfg.(*Config), set.Logger)
+	proc.pipelineID = set.PipelineID.String()
 	return processorhelper.NewTraces(
 		ctx,
 		set,
@@ -74,6 +75,7 @@ func createMetricsProcessor(
 	nextConsumer consumer.Metrics,
 ) (processor.Metrics, error) {
 	proc := newGooglePolicyProcessor(cfg.(*Config), set.Logger)
+	proc.pipelineID = set.PipelineID.String()
 	return processorhelper.NewMetrics(
 		ctx,
 		set,
@@ -93,6 +95,7 @@ func createLogsProcessor(
 	nextConsumer consumer.Logs,
 ) (processor.Logs, error) {
 	proc := newGooglePolicyProcessor(cfg.(*Config), set.Logger)
+	proc.pipelineID = set.PipelineID.String()
 	return processorhelper.NewLogs(
 		ctx,
 		set,

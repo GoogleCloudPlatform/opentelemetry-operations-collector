@@ -217,6 +217,58 @@ func TestExtension_RegistrySource_EmptyFilePolicySetReportsNegativeOne(t *testin
 	}, attrsOf(setActive[0]))
 }
 
+// End-to-end check with registrySource: a policy set containing a log
+// transformation policy emits -1 with an empty gcp.policy.set.id when
+// googlepolicy is not running in logs/googlecontrolplane (even if it runs in
+// metrics/googlecontrolplane), and flips to the revision once started.
+func TestExtension_RegistrySource_TracksCanonicalProcessorEnforcement(t *testing.T) {
+	googlepolicy.RegisterProvider()
+	t.Cleanup(googlepolicy.UnregisterProvider)
+	registerProcessor(t, googlepolicy.CanonicalPipelineID(googlepolicy.SignalMetrics))
+
+	setActivePolicySet(t, &googlepolicy.PolicySet{
+		PolicySetID: testPolicySetID,
+		RevisionID:  "b2c3d479",
+		Policies:    map[string]*googlepolicy.PolicySetEntry{},
+	})
+
+	ext, reader := newTestExtension(t, registrySource{})
+	require.NoError(t, ext.Start(context.Background(), componenttest.NewNopHost()))
+	t.Cleanup(func() { assert.NoError(t, ext.Shutdown(context.Background())) })
+
+	// Empty policy set has no transformation policies and reports active.
+	setActive := collect(t, reader)[metricPolicySetActive]
+	require.Len(t, setActive, 1)
+	assert.Equal(t, int64(0xb2c3d479), setActive[0].Value)
+	assert.Equal(t, map[string]string{attrPolicySetID: testPolicySetID}, attrsOf(setActive[0]))
+
+	// Adding a log transformation policy while logs/googlecontrolplane lacks googlepolicy reports -1.
+	logFilter := stubTransformationPolicy{
+		stubPolicy: stubPolicy{name: testPolicySetID + "/policies/log-filter", policyType: "log_filter", class: googlepolicy.PolicyClassTransformation},
+		signals:    []googlepolicy.Signal{googlepolicy.SignalLogs},
+	}
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		PolicySetID: testPolicySetID,
+		RevisionID:  "c3d4e580",
+		Policies:    map[string]*googlepolicy.PolicySetEntry{logFilter.name: {PolicyObj: logFilter}},
+	})
+
+	setActive = collect(t, reader)[metricPolicySetActive]
+	require.Len(t, setActive, 1)
+	assert.Equal(t, int64(-1), setActive[0].Value)
+	assert.Equal(t, map[string]string{attrPolicySetID: ""}, attrsOf(setActive[0]))
+
+	// Starting googlepolicy on logs/googlecontrolplane restores the active revision.
+	logsPipe := googlepolicy.CanonicalPipelineID(googlepolicy.SignalLogs)
+	googlepolicy.RegisterProcessor(logsPipe)
+	t.Cleanup(func() { googlepolicy.UnregisterProcessor(logsPipe) })
+
+	setActive = collect(t, reader)[metricPolicySetActive]
+	require.Len(t, setActive, 1)
+	assert.Equal(t, int64(0xc3d4e580), setActive[0].Value)
+	assert.Equal(t, map[string]string{attrPolicySetID: testPolicySetID}, attrsOf(setActive[0]))
+}
+
 // The callback is a pull, so a policy set applied after Start is picked up on
 // the next collection without any watcher plumbing.
 func TestExtension_PicksUpPolicySetChanges(t *testing.T) {

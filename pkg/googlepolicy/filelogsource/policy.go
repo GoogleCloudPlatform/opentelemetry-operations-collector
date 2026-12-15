@@ -35,7 +35,7 @@ const (
 	PolicyType = "file_log_source"
 )
 
-var receiverID = component.MustNewIDWithName("filelog", "googlecontrolplane")
+var receiverID = component.MustNewIDWithName("file_log", "googlecontrolplane")
 
 // defaultExcludePatterns contains the built-in case-insensitive exclude patterns
 // for compressed and tar binary archives.

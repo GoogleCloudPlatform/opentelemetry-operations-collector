@@ -387,6 +387,7 @@ func TestPolicy_ReceiverConfigs(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, receivers, 2)
 
+	assert.Equal(t, "windows_event_log", ReceiverType)
 	secKey := fmt.Sprintf("%s/%s", ReceiverType, SanitizeChannelName("Security"))
 	secCfg, ok := receivers[secKey].(map[string]any)
 	require.True(t, ok)

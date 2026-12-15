@@ -98,7 +98,7 @@ func TestPolicyValidation_IntraPolicyDeduplication(t *testing.T) {
 
 		conf, err := policy.Evaluate(context.Background())
 		require.NoError(t, err)
-		sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+		sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 		require.NoError(t, err)
 		assert.Equal(t, []string{
 			"/var/log/b.log",
@@ -310,7 +310,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, conf)
 
-	expectedKey := "receivers::filelog/googlecontrolplane"
+	expectedKey := "receivers::file_log/googlecontrolplane"
 	require.True(t, conf.IsSet(expectedKey))
 
 	sub, err := conf.Sub(expectedKey)
@@ -360,7 +360,7 @@ func TestPolicy_Evaluate_WindowsNormalization(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, conf)
 
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	cfgMap := sub.ToStringMap()
 
@@ -380,7 +380,7 @@ func TestPolicy_ReceiverIDs(t *testing.T) {
 	policy, err := NewPolicyFromProto(pb)
 	require.NoError(t, err)
 
-	assert.Equal(t, []component.ID{component.MustNewIDWithName("filelog", "googlecontrolplane")}, policy.LogReceiverIDs())
+	assert.Equal(t, []component.ID{component.MustNewIDWithName("file_log", "googlecontrolplane")}, policy.LogReceiverIDs())
 	assert.Nil(t, policy.MetricReceiverIDs())
 	assert.Nil(t, policy.TraceReceiverIDs())
 }
@@ -447,9 +447,9 @@ func TestMerge_MultiplePolicies_DeduplicatedAndSorted(t *testing.T) {
 	// Verify merged policy evaluation uses namespaced receiverID.
 	conf, err := merged.Evaluate(context.Background())
 	require.NoError(t, err)
-	assert.True(t, conf.IsSet("receivers::filelog/googlecontrolplane"))
+	assert.True(t, conf.IsSet("receivers::file_log/googlecontrolplane"))
 
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"/opt/app/logs/*.log",
@@ -480,7 +480,7 @@ func TestMerge_MultiplePolicies_WindowsCaseInsensitiveDeduplication(t *testing.T
 
 	conf, err := merged.Evaluate(context.Background())
 	require.NoError(t, err)
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	assert.Equal(t, []string{`C:/ProgramData/App/logs/app.log`}, sub.ToStringMap()["include"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), sub.ToStringMap()["storage"])

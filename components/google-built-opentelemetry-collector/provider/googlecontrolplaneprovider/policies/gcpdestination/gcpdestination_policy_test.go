@@ -198,7 +198,7 @@ func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 		conf, err := policy.Evaluate(ctx)
 		require.NoError(t, err)
 
-		assert.Equal(t, "ctx-project", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+		assert.Equal(t, "ctx-project", conf.Get("extensions::google_client_auth/default_gcp_destination::project"))
 		// Evaluate must not mutate the shared policy struct.
 		assert.Empty(t, policy.ProjectID)
 	})
@@ -213,7 +213,7 @@ func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 		conf, err := policy.Evaluate(ctx)
 		require.NoError(t, err)
 
-		assert.Equal(t, "explicit-project", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+		assert.Equal(t, "explicit-project", conf.Get("extensions::google_client_auth/default_gcp_destination::project"))
 	})
 
 	t.Run("remains empty when neither policy nor context sets ProjectID", func(t *testing.T) {
@@ -221,12 +221,12 @@ func TestGCPDestinationPolicy_Evaluate_ProjectFallback(t *testing.T) {
 
 		conf, err := policy.Evaluate(context.Background())
 		require.NoError(t, err)
-		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+		assert.Equal(t, "", conf.Get("extensions::google_client_auth/default_gcp_destination::project"))
 
 		ctxEmpty := context.WithValue(context.Background(), googlepolicy.ContextKeyProjectID, "")
 		conf, err = policy.Evaluate(ctxEmpty)
 		require.NoError(t, err)
-		assert.Equal(t, "", conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+		assert.Equal(t, "", conf.Get("extensions::google_client_auth/default_gcp_destination::project"))
 	})
 }
 
@@ -260,7 +260,7 @@ func TestGCPDestinationPolicy_Evaluate_GoogleClientAuthStartsOffGCP(t *testing.T
 		conf, evalErr := policy.Evaluate(ctx)
 		require.NoError(t, evalErr)
 
-		sub, subErr := conf.Sub("extensions::googleclientauth/default_gcp_destination")
+		sub, subErr := conf.Sub("extensions::google_client_auth/default_gcp_destination")
 		require.NoError(t, subErr)
 
 		factory := googleclientauthextension.NewFactory()

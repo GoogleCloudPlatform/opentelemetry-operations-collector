@@ -98,13 +98,13 @@ func TestSelfMetricsPolicy_Evaluate(t *testing.T) {
 		},
 	}, conf.Get("service::telemetry::metrics::readers"))
 
-	// Verify resourcedetection processor
-	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resourcedetection/custom_self_obs::detectors"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/custom_self_obs::override"))
-	assert.Equal(t, 10*time.Second, conf.Get("processors::resourcedetection/custom_self_obs::timeout"))
-	assert.Nil(t, conf.Get("processors::resourcedetection/custom_self_obs::env"))
-	assert.Equal(t, true, conf.Get("processors::resourcedetection/custom_self_obs::system::resource_attributes::host.id::enabled"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/custom_self_obs::system::resource_attributes::os.type::enabled"))
+	// Verify resource_detection processor
+	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resource_detection/custom_self_obs::detectors"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/custom_self_obs::override"))
+	assert.Equal(t, 10*time.Second, conf.Get("processors::resource_detection/custom_self_obs::timeout"))
+	assert.Nil(t, conf.Get("processors::resource_detection/custom_self_obs::env"))
+	assert.Equal(t, true, conf.Get("processors::resource_detection/custom_self_obs::system::resource_attributes::host.id::enabled"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/custom_self_obs::system::resource_attributes::os.type::enabled"))
 
 	// Verify transform processor
 	assert.Equal(t, "ignore", conf.Get("processors::transform/custom_self_obs::error_mode"))
@@ -113,16 +113,16 @@ func TestSelfMetricsPolicy_Evaluate(t *testing.T) {
 		map[string]any{
 			"context": "resource",
 			"statements": []any{
-				`set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil`,
+				`set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil`,
 				googlepolicy.DeleteTelemetryTypeStatement,
 			},
 		},
 		map[string]any{
 			"context": "datapoint",
 			"statements": []any{
-				`set(attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil`,
-				`set(attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil`,
-				`set(attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil`,
+				`set(datapoint.attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil`,
+				`set(datapoint.attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil`,
+				`set(datapoint.attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil`,
 			},
 		},
 	}, conf.Get("processors::transform/custom_self_obs::metric_statements"))
@@ -209,14 +209,14 @@ func TestSelfMetricsPolicy_Pipelines(t *testing.T) {
 	preProcLog := component.MustNewIDWithName("queuebatch", "batch_logs")
 	preProcMetric := component.MustNewIDWithName("queuebatch", "batch_metrics")
 	exporter := component.MustNewIDWithName("otlp_grpc", "gcp")
-	extension := component.MustNewIDWithName("googleclientauth", "auth")
+	extension := component.MustNewIDWithName("google_client_auth", "auth")
 
 	// LogsPipelines
 	logsConf, err := policy.LogsPipelines([]component.ID{preProcLog}, []component.ID{exporter}, []component.ID{extension})
 	require.NoError(t, err)
 	require.NotNil(t, logsConf)
 	assert.Equal(t, []any{"otlp/test_policy"}, logsConf.Get("service::pipelines::logs/test_policy::receivers"))
-	assert.Equal(t, []any{"resourcedetection/test_policy", "transform/test_policy", "queuebatch/batch_logs"}, logsConf.Get("service::pipelines::logs/test_policy::processors"))
+	assert.Equal(t, []any{"resource_detection/test_policy", "transform/test_policy", "queuebatch/batch_logs"}, logsConf.Get("service::pipelines::logs/test_policy::processors"))
 	assert.Equal(t, []any{"otlp_grpc/gcp"}, logsConf.Get("service::pipelines::logs/test_policy::exporters"))
 
 	// MetricsPipelines
@@ -224,7 +224,7 @@ func TestSelfMetricsPolicy_Pipelines(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, metricsConf)
 	assert.Equal(t, []any{"otlp/test_policy"}, metricsConf.Get("service::pipelines::metrics/test_policy::receivers"))
-	assert.Equal(t, []any{"resourcedetection/test_policy", "transform/test_policy", "filter/test_policy", "queuebatch/batch_metrics"}, metricsConf.Get("service::pipelines::metrics/test_policy::processors"))
+	assert.Equal(t, []any{"resource_detection/test_policy", "transform/test_policy", "filter/test_policy", "queuebatch/batch_metrics"}, metricsConf.Get("service::pipelines::metrics/test_policy::processors"))
 	assert.Equal(t, []any{"otlp_grpc/gcp"}, metricsConf.Get("service::pipelines::metrics/test_policy::exporters"))
 
 	// TracesPipelines (should return nil, nil)
@@ -360,7 +360,7 @@ func resourceStatements(t *testing.T, conf interface{ Get(string) any }, policyN
 
 func TestSelfMetricsPolicy_Evaluate_RegionFallback(t *testing.T) {
 	policy := &SelfMetricsPolicy{Name: "self", Port: 9999}
-	fromAccount := `set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil`
+	fromAccount := `set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil`
 
 	// With a resolved region, self-metrics and self-logs get the cloud.region
 	// fallback after resource detection.
@@ -427,12 +427,12 @@ func TestSelfMetricsPolicy_InProcessReader(t *testing.T) {
 	metricsConf, err := policy.MetricsPipelines(nil, []component.ID{exporter}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []any{"selftelemetry/self_metrics"}, metricsConf.Get("service::pipelines::metrics/self::receivers"))
-	assert.Equal(t, []any{"resourcedetection/self", "transform/self", "filter/self"}, metricsConf.Get("service::pipelines::metrics/self::processors"))
+	assert.Equal(t, []any{"resource_detection/self", "transform/self", "filter/self"}, metricsConf.Get("service::pipelines::metrics/self::processors"))
 
 	logsConf, err := policy.LogsPipelines(nil, []component.ID{exporter}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []any{"selftelemetry/self_logs"}, logsConf.Get("service::pipelines::logs/self::receivers"))
-	assert.Equal(t, []any{"resourcedetection/self", "transform/self"}, logsConf.Get("service::pipelines::logs/self::processors"))
+	assert.Equal(t, []any{"resource_detection/self", "transform/self"}, logsConf.Get("service::pipelines::logs/self::processors"))
 }
 
 func TestSelfMetricsPolicy_InProcessReaderDisabled(t *testing.T) {

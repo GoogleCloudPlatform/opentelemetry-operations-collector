@@ -292,7 +292,7 @@ func (p *SelfMetricsPolicy) Evaluate(ctx context.Context) (*confmap.Conf, error)
 		}
 	}
 
-	rdType, _ := component.NewType("resourcedetection")
+	rdType, _ := component.NewType("resource_detection")
 	rdID := component.NewIDWithName(rdType, p.Name)
 	rdCfg := googlepolicy.SelfResourceDetectionProcessorConfig()
 
@@ -306,7 +306,7 @@ func (p *SelfMetricsPolicy) Evaluate(ctx context.Context) (*confmap.Conf, error)
 	// service::telemetry::resource, where it would already be present when
 	// resourcedetection runs and would shadow the host's detected region.
 	resourceStatements := []string{
-		`set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil`,
+		`set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil`,
 	}
 	if region, _ := ctx.Value(contextKeyRegion).(string); region != "" {
 		resourceStatements = append(resourceStatements, googlepolicy.CloudRegionFallbackStatement(region))
@@ -350,9 +350,9 @@ func (p *SelfMetricsPolicy) Evaluate(ctx context.Context) (*confmap.Conf, error)
 			{
 				"context": "datapoint",
 				"statements": []string{
-					`set(attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil`,
-					`set(attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil`,
-					`set(attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil`,
+					`set(datapoint.attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil`,
+					`set(datapoint.attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil`,
+					`set(datapoint.attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil`,
 				},
 			},
 		},
@@ -400,7 +400,7 @@ func (p *SelfMetricsPolicy) createPipeline(signal pipeline.Signal, preExportProc
 		receiverID = selfTelemetryReceiverID(p.Name, signal)
 	}
 
-	rdType, _ := component.NewType("resourcedetection")
+	rdType, _ := component.NewType("resource_detection")
 	rdID := component.NewIDWithName(rdType, p.Name)
 
 	transformType, _ := component.NewType("transform")

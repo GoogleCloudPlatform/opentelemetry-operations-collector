@@ -119,7 +119,7 @@ func TestRetrieve(t *testing.T) {
 	assert.NotNil(t, conf)
 
 	// Verify both destination policy and selfmetrics policy configurations are merged
-	assert.True(t, conf.IsSet("extensions::googleclientauth/default_gcp_destination"))
+	assert.True(t, conf.IsSet("extensions::google_client_auth/default_gcp_destination"))
 	assert.True(t, conf.IsSet("exporters::otlp_grpc/default_gcp_destination"))
 	assert.True(t, conf.IsSet("receivers::otlp/default_self_metrics"))
 	assert.True(t, conf.IsSet("receivers::nop/googlecontrolplane"))
@@ -130,12 +130,12 @@ func TestRetrieve(t *testing.T) {
 	assert.True(t, conf.IsSet("service::pipelines::metrics/googlecontrolplane"))
 	assert.True(t, conf.IsSet("service::pipelines::traces/googlecontrolplane"))
 
-	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resourcedetection/default_self_metrics::detectors"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/default_self_metrics::override"))
-	assert.Equal(t, 10*time.Second, conf.Get("processors::resourcedetection/default_self_metrics::timeout"))
-	assert.Nil(t, conf.Get("processors::resourcedetection/default_self_metrics::env"))
-	assert.Equal(t, true, conf.Get("processors::resourcedetection/default_self_metrics::system::resource_attributes::host.id::enabled"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/default_self_metrics::system::resource_attributes::os.type::enabled"))
+	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resource_detection/default_self_metrics::detectors"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/default_self_metrics::override"))
+	assert.Equal(t, 10*time.Second, conf.Get("processors::resource_detection/default_self_metrics::timeout"))
+	assert.Nil(t, conf.Get("processors::resource_detection/default_self_metrics::env"))
+	assert.Equal(t, true, conf.Get("processors::resource_detection/default_self_metrics::system::resource_attributes::host.id::enabled"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/default_self_metrics::system::resource_attributes::os.type::enabled"))
 	assert.Equal(t, "ignore", conf.Get("processors::filter/default_self_metrics::error_mode"))
 	assert.NotEmpty(t, conf.Get("processors::filter/default_self_metrics::metric_conditions"))
 
@@ -143,15 +143,15 @@ func TestRetrieve(t *testing.T) {
 	require.True(t, ok)
 	require.GreaterOrEqual(t, len(selfMetricProcs), 4)
 	assert.Equal(t, []any{
-		"resourcedetection/default_self_metrics",
+		"resource_detection/default_self_metrics",
 		"transform/default_self_metrics",
 		"filter/default_self_metrics",
 	}, selfMetricProcs[:3])
 	assert.NotContains(t, conf.Get("service::pipelines::logs/default_self_metrics::processors"), "filter/default_self_metrics")
 
-	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resourcedetection/googlecontrolplane::detectors"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/googlecontrolplane::override"))
-	assert.Equal(t, 10*time.Second, conf.Get("processors::resourcedetection/googlecontrolplane::timeout"))
+	assert.Equal(t, []any{"env", "gcp", "system"}, conf.Get("processors::resource_detection/googlecontrolplane::detectors"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/googlecontrolplane::override"))
+	assert.Equal(t, 10*time.Second, conf.Get("processors::resource_detection/googlecontrolplane::timeout"))
 	assert.Equal(t, []any{
 		"service.*",
 		"k8s.pod.*",
@@ -163,16 +163,16 @@ func TestRetrieve(t *testing.T) {
 		"k8s.statefulset.*",
 		"k8s.job.*",
 		"k8s.cronjob.*",
-	}, conf.Get("processors::resourcedetection/googlecontrolplane::env::attributes::excluded"))
-	assert.Equal(t, true, conf.Get("processors::resourcedetection/googlecontrolplane::system::resource_attributes::host.id::enabled"))
-	assert.Equal(t, false, conf.Get("processors::resourcedetection/googlecontrolplane::system::resource_attributes::os.type::enabled"))
-	assert.False(t, conf.IsSet("processors::resourcedetection/googlecontrolplane_system"))
+	}, conf.Get("processors::resource_detection/googlecontrolplane::env::attributes::excluded"))
+	assert.Equal(t, true, conf.Get("processors::resource_detection/googlecontrolplane::system::resource_attributes::host.id::enabled"))
+	assert.Equal(t, false, conf.Get("processors::resource_detection/googlecontrolplane::system::resource_attributes::os.type::enabled"))
+	assert.False(t, conf.IsSet("processors::resource_detection/googlecontrolplane_system"))
 
 	for _, pipe := range []string{"logs/googlecontrolplane", "metrics/googlecontrolplane", "traces/googlecontrolplane"} {
 		procs := conf.Get("service::pipelines::" + pipe + "::processors").([]any)
 		require.GreaterOrEqual(t, len(procs), 3, pipe)
 		assert.Equal(t, []any{
-			"resourcedetection/googlecontrolplane",
+			"resource_detection/googlecontrolplane",
 			"transform/googlecontrolplane",
 			"googlepolicy",
 		}, procs[:3], pipe)
@@ -408,11 +408,11 @@ func workloadTransformStatements(t *testing.T, conf *confmap.Conf) map[string][]
 }
 
 func regionStatement(region string) string {
-	return `set(attributes["cloud.region"], "` + region + `") where attributes["cloud.region"] == nil and attributes["cloud.availability_zone"] == nil and attributes["location"] == nil`
+	return `set(resource.attributes["cloud.region"], "` + region + `") where resource.attributes["cloud.region"] == nil and resource.attributes["cloud.availability_zone"] == nil and resource.attributes["location"] == nil`
 }
 
 func projectStatement(project string) string {
-	return `set(attributes["gcp.project_id"], "` + project + `") where attributes["gcp.project_id"] == nil`
+	return `set(resource.attributes["gcp.project_id"], "` + project + `") where resource.attributes["gcp.project_id"] == nil`
 }
 
 // TestRetrieve_WorkloadResourceFallbacks asserts that the project ID and
@@ -498,7 +498,7 @@ func TestRetrieve_WorkloadResourceFallbacks(t *testing.T) {
 }
 
 // TestRetrieve_DefaultDestinationAuthProject asserts that the resolved project
-// ID is propagated to extensions::googleclientauth/default_gcp_destination::project
+// ID is propagated to extensions::google_client_auth/default_gcp_destination::project
 // and that the generated googleclientauth extension starts off-GCP with
 // external_account credentials without GOOGLE_CLOUD_PROJECT.
 func TestRetrieve_DefaultDestinationAuthProject(t *testing.T) {
@@ -582,10 +582,10 @@ func TestRetrieve_DefaultDestinationAuthProject(t *testing.T) {
 
 			conf, err := ret.AsConf()
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantProject, conf.Get("extensions::googleclientauth/default_gcp_destination::project"))
+			assert.Equal(t, tc.wantProject, conf.Get("extensions::google_client_auth/default_gcp_destination::project"))
 			assert.Empty(t, BuiltInDestinationPolicy.ProjectID)
 
-			sub, err := conf.Sub("extensions::googleclientauth/default_gcp_destination")
+			sub, err := conf.Sub("extensions::google_client_auth/default_gcp_destination")
 			require.NoError(t, err)
 			factory := googleclientauthextension.NewFactory()
 			cfg := factory.CreateDefaultConfig()
@@ -690,7 +690,7 @@ func TestWorkloadResourceStatements(t *testing.T) {
 	assert.Equal(t, []string{workloadProjectIDStatementFromAccount, regionStatement("us-east1")}, workloadResourceStatements("", "us-east1"))
 	// Quotes and backslashes are escaped so each value stays a single OTTL string literal.
 	assert.Equal(t,
-		`set(attributes["gcp.project_id"], "a\"b\\c") where attributes["gcp.project_id"] == nil`,
+		`set(resource.attributes["gcp.project_id"], "a\"b\\c") where resource.attributes["gcp.project_id"] == nil`,
 		workloadResourceStatements(`a"b\c`, "")[1])
 }
 
@@ -886,7 +886,7 @@ func TestRetrieve_ActivePolicySetWithOtherSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, conf.IsSet("receivers::otlp/other_source"))
 	// Customer sources are consolidated into canonical logs/googlecontrolplane pipeline with googlepolicy and resource detection
-	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::processors"), "resourcedetection/googlecontrolplane")
+	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::processors"), "resource_detection/googlecontrolplane")
 	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::processors"), "transform/googlecontrolplane")
 	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::processors"), "googlepolicy")
 	assert.Contains(t, conf.Get("service::pipelines::logs/googlecontrolplane::receivers"), "otlp/other_source")
@@ -972,8 +972,8 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource(t *testing.T) {
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	secRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Security")
-	sysmonRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Microsoft-Windows-Sysmon/Operational")
+	secRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Security")
+	sysmonRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Microsoft-Windows-Sysmon/Operational")
 
 	if runtime.GOOS == "windows" {
 		// Verify synthesized receiver configs and compiler defaults
@@ -1021,7 +1021,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource(t *testing.T) {
 
 	// Canonical pipeline must contain standard processor chain
 	processors := conf.Get("service::pipelines::logs/googlecontrolplane::processors")
-	assert.Contains(t, processors, "resourcedetection/googlecontrolplane")
+	assert.Contains(t, processors, "resource_detection/googlecontrolplane")
 	assert.Contains(t, processors, "transform/googlecontrolplane")
 	assert.Contains(t, processors, "googlepolicy")
 	assert.Contains(t, processors, "queue_batch/default_gcp_destination_batch_logs")
@@ -1066,9 +1066,9 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_MultiPolicyConsolidat
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	appRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Application")
-	secRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Security")
-	sysRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("System")
+	appRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Application")
+	secRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Security")
+	sysRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("System")
 
 	if runtime.GOOS == "windows" {
 		// Deduplicated channels: application, security, system
@@ -1095,9 +1095,9 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_MultiPolicyConsolidat
 		require.NoError(t, err)
 		var recMap map[component.ID]any
 		require.NoError(t, sub.Unmarshal(&recMap))
-		assert.Contains(t, recMap, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Application")))
-		assert.Contains(t, recMap, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Security")))
-		assert.Contains(t, recMap, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("System")))
+		assert.Contains(t, recMap, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Application")))
+		assert.Contains(t, recMap, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Security")))
+		assert.Contains(t, recMap, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("System")))
 	} else {
 		assert.False(t, conf.IsSet("receivers::"+appRecID))
 		assert.False(t, conf.IsSet("receivers::"+secRecID))
@@ -1161,7 +1161,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_RealPolicyFaultIsolat
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	secRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Security")
+	secRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Security")
 	if runtime.GOOS == "windows" {
 		// Valid policy survives and produces receivers
 		assert.True(t, conf.IsSet("receivers::"+secRecID))
@@ -1173,7 +1173,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_RealPolicyFaultIsolat
 		require.NoError(t, err)
 		var recs map[component.ID]any
 		require.NoError(t, sub.Unmarshal(&recs))
-		assert.Contains(t, recs, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Security")))
+		assert.Contains(t, recs, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Security")))
 	} else {
 		assert.False(t, conf.IsSet("receivers::"+secRecID))
 		receivers := conf.Get("service::pipelines::logs/googlecontrolplane::receivers")
@@ -1222,7 +1222,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_InvalidComponentIDIso
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	secRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Security")
+	secRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Security")
 	if runtime.GOOS == "windows" {
 		// Valid policy survives and config unmarshals into component.ID map
 		assert.True(t, conf.IsSet("receivers::"+secRecID))
@@ -1230,7 +1230,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_InvalidComponentIDIso
 		require.NoError(t, err)
 		var recs map[component.ID]any
 		require.NoError(t, sub.Unmarshal(&recs))
-		assert.Contains(t, recs, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Security")))
+		assert.Contains(t, recs, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Security")))
 	} else {
 		assert.False(t, conf.IsSet("receivers::"+secRecID))
 	}
@@ -1275,8 +1275,8 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_MultiPolicyDelimiterC
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	slashRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Foo/Bar")
-	underscoreRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Foo_Bar")
+	slashRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Foo/Bar")
+	underscoreRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Foo_Bar")
 
 	if runtime.GOOS == "windows" {
 		// Both channels are preserved and have distinct receiver IDs
@@ -1286,8 +1286,8 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_MultiPolicyDelimiterC
 		var recs map[component.ID]any
 		require.NoError(t, sub.Unmarshal(&recs))
 
-		assert.Contains(t, recs, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Foo/Bar")))
-		assert.Contains(t, recs, component.MustNewIDWithName("windowseventlog", windowseventlogsource.SanitizeChannelName("Foo_Bar")))
+		assert.Contains(t, recs, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Foo/Bar")))
+		assert.Contains(t, recs, component.MustNewIDWithName("windows_event_log", windowseventlogsource.SanitizeChannelName("Foo_Bar")))
 
 		pipelineReceivers := conf.Get("service::pipelines::logs/googlecontrolplane::receivers")
 		assert.Contains(t, pipelineReceivers, slashRecID)
@@ -1359,7 +1359,7 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_FaultIsolation(t *tes
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	secRecID := "windowseventlog/" + windowseventlogsource.SanitizeChannelName("Security")
+	secRecID := "windows_event_log/" + windowseventlogsource.SanitizeChannelName("Security")
 	if runtime.GOOS == "windows" {
 		// Valid policy survives and produces receivers
 		assert.True(t, conf.IsSet("receivers::"+secRecID))
@@ -1419,8 +1419,8 @@ func TestRetrieve_ActivePolicySetWithWindowsEventLogSource_SilentNoOpOnNonWindow
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	assert.False(t, conf.IsSet("receivers::windowseventlog/"+windowseventlogsource.SanitizeChannelName("Security")))
-	assert.False(t, conf.IsSet("receivers::windowseventlog/"+windowseventlogsource.SanitizeChannelName("Application")))
+	assert.False(t, conf.IsSet("receivers::windows_event_log/"+windowseventlogsource.SanitizeChannelName("Security")))
+	assert.False(t, conf.IsSet("receivers::windows_event_log/"+windowseventlogsource.SanitizeChannelName("Application")))
 
 	receivers := conf.Get("service::pipelines::logs/googlecontrolplane::receivers")
 	assert.Equal(t, []any{"nop/googlecontrolplane"}, receivers)
@@ -1610,7 +1610,7 @@ func TestMergeAppendFeatureGateEnabledOnRetrieve(t *testing.T) {
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []any{
-		"googleclientauth/default_gcp_destination",
+		"google_client_auth/default_gcp_destination",
 		"googlecontrolplane",
 		googlepolicy.StorageExtensionID.String(),
 	}, conf.Get("service::extensions"))
@@ -1630,7 +1630,7 @@ func TestMergeAppendUnionsServiceExtensions(t *testing.T) {
 
 	destination := confmap.NewFromStringMap(map[string]any{
 		"service": map[string]any{
-			"extensions": []any{"googleclientauth/default_gcp_destination"},
+			"extensions": []any{"google_client_auth/default_gcp_destination"},
 		},
 	})
 	selfMetrics := confmap.NewFromStringMap(map[string]any{
@@ -1643,7 +1643,7 @@ func TestMergeAppendUnionsServiceExtensions(t *testing.T) {
 	require.NoError(t, conf.Merge(cleanConf(selfMetrics)))
 
 	assert.Equal(t, []any{
-		"googleclientauth/default_gcp_destination",
+		"google_client_auth/default_gcp_destination",
 		"googlecontrolplane/default_self_metrics",
 	}, conf.Get("service::extensions"))
 }
@@ -1654,7 +1654,7 @@ func TestMergeAppendDeduplicatesServiceExtensions(t *testing.T) {
 	declare := func() *confmap.Conf {
 		return confmap.NewFromStringMap(map[string]any{
 			"service": map[string]any{
-				"extensions": []any{"googleclientauth/default_gcp_destination"},
+				"extensions": []any{"google_client_auth/default_gcp_destination"},
 			},
 		})
 	}
@@ -1662,7 +1662,7 @@ func TestMergeAppendDeduplicatesServiceExtensions(t *testing.T) {
 	require.NoError(t, conf.Merge(cleanConf(declare())))
 	require.NoError(t, conf.Merge(cleanConf(declare())))
 
-	assert.Equal(t, []any{"googleclientauth/default_gcp_destination"}, conf.Get("service::extensions"))
+	assert.Equal(t, []any{"google_client_auth/default_gcp_destination"}, conf.Get("service::extensions"))
 }
 
 // TestMergeAppendWithoutServiceExtensions guards the common case: a policy that
@@ -1889,8 +1889,8 @@ func TestRetrieve_MultipleFileLogSourcePoliciesConsolidated(t *testing.T) {
 	require.NoError(t, err)
 
 	// A single consolidated filelog receiver must be present.
-	assert.True(t, conf.IsSet("receivers::filelog/googlecontrolplane"))
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	assert.True(t, conf.IsSet("receivers::file_log/googlecontrolplane"))
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	assert.Equal(t, expectedPaths, sub.ToStringMap()["include"])
 	assert.Equal(t, true, sub.ToStringMap()["include_file_path"])
@@ -1903,7 +1903,7 @@ func TestRetrieve_MultipleFileLogSourcePoliciesConsolidated(t *testing.T) {
 	require.NoError(t, err)
 	receivers := pipeSub.ToStringMap()["receivers"]
 	assert.Contains(t, receivers, "nop/googlecontrolplane")
-	assert.Contains(t, receivers, "filelog/googlecontrolplane")
+	assert.Contains(t, receivers, "file_log/googlecontrolplane")
 	assert.Contains(t, pipeSub.ToStringMap()["processors"], "googlepolicy")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
@@ -1960,9 +1960,9 @@ func TestRetrieve_FileLogSourcePolicy_WithInvalidPolicy_FaultIsolation(t *testin
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	// Valid policies should survive and be consolidated into receivers::filelog/googlecontrolplane.
-	assert.True(t, conf.IsSet("receivers::filelog/googlecontrolplane"))
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	// Valid policies should survive and be consolidated into receivers::file_log/googlecontrolplane.
+	assert.True(t, conf.IsSet("receivers::file_log/googlecontrolplane"))
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	assert.Equal(t, expectedValid, sub.ToStringMap()["include"])
 
@@ -2033,9 +2033,9 @@ func TestRetrieve_FileLogSourcePolicy_PoisonedBatchHead_FaultIsolation(t *testin
 	conf, err := ret.AsConf()
 	require.NoError(t, err)
 
-	// Valid policies must survive and consolidate into receivers::filelog/googlecontrolplane.
-	assert.True(t, conf.IsSet("receivers::filelog/googlecontrolplane"))
-	sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+	// Valid policies must survive and consolidate into receivers::file_log/googlecontrolplane.
+	assert.True(t, conf.IsSet("receivers::file_log/googlecontrolplane"))
+	sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 	require.NoError(t, err)
 	assert.Equal(t, expectedValid, sub.ToStringMap()["include"])
 
@@ -2844,8 +2844,8 @@ func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {
 	receivers, ok := raw["receivers"].(map[string]any)
 	require.True(t, ok)
 
-	require.Contains(t, receivers, "hostmetrics/googlecontrolplane")
-	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
+	require.Contains(t, receivers, "host_metrics/googlecontrolplane")
+	hmCfg, ok := receivers["host_metrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "60s", hmCfg["collection_interval"])
 	assert.Equal(t, "5s", hmCfg["initial_delay"])
@@ -2857,7 +2857,7 @@ func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {
 	require.True(t, ok)
 	metricReceivers, ok := metricsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.Contains(t, metricReceivers, "hostmetrics/googlecontrolplane")
+	require.Contains(t, metricReceivers, "host_metrics/googlecontrolplane")
 	require.Contains(t, metricReceivers, "nop/googlecontrolplane")
 
 	// Ensure logs and traces pipelines do not contain hostmetrics
@@ -2865,13 +2865,13 @@ func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {
 	require.True(t, ok)
 	logReceivers, ok := logsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.NotContains(t, logReceivers, "hostmetrics/googlecontrolplane")
+	require.NotContains(t, logReceivers, "host_metrics/googlecontrolplane")
 
 	tracesPipeline, ok := pipelines["traces/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	traceReceivers, ok := tracesPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.NotContains(t, traceReceivers, "hostmetrics/googlecontrolplane")
+	require.NotContains(t, traceReceivers, "host_metrics/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
 }
@@ -2919,8 +2919,8 @@ func TestRetrieve_MultipleHostMetricsSourcePoliciesConsolidated(t *testing.T) {
 	require.True(t, ok)
 
 	// Exactly 1 hostmetrics receiver present, with minimum interval 30s
-	require.Contains(t, receivers, "hostmetrics/googlecontrolplane")
-	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
+	require.Contains(t, receivers, "host_metrics/googlecontrolplane")
+	hmCfg, ok := receivers["host_metrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "30s", hmCfg["collection_interval"])
 	assert.Equal(t, "5s", hmCfg["initial_delay"])
@@ -2931,7 +2931,7 @@ func TestRetrieve_MultipleHostMetricsSourcePoliciesConsolidated(t *testing.T) {
 	require.True(t, ok)
 	pipelineReceivers, ok := metricsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.Contains(t, pipelineReceivers, "hostmetrics/googlecontrolplane")
+	require.Contains(t, pipelineReceivers, "host_metrics/googlecontrolplane")
 	require.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
@@ -2954,7 +2954,7 @@ func (i *invalidHostMetricsSourcePolicy) Evaluate(_ context.Context) (*confmap.C
 }
 func (i *invalidHostMetricsSourcePolicy) LogReceiverIDs() []component.ID { return nil }
 func (i *invalidHostMetricsSourcePolicy) MetricReceiverIDs() []component.ID {
-	return []component.ID{component.MustNewIDWithName("hostmetrics", "googlecontrolplane")}
+	return []component.ID{component.MustNewIDWithName("host_metrics", "googlecontrolplane")}
 }
 func (i *invalidHostMetricsSourcePolicy) TraceReceiverIDs() []component.ID { return nil }
 func (i *invalidHostMetricsSourcePolicy) Consolidate(policies []googlepolicy.SourcePolicy) (googlepolicy.SourcePolicy, error) {
@@ -3008,8 +3008,8 @@ func TestRetrieve_MultipleHostMetricsSourcePolicies_FaultIsolation_FirstPolicyIn
 	require.True(t, ok)
 
 	// Fault isolation: good-1 and good-2 consolidated successfully into hostmetrics with min interval 25s despite bad-0
-	require.Contains(t, receivers, "hostmetrics/googlecontrolplane")
-	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
+	require.Contains(t, receivers, "host_metrics/googlecontrolplane")
+	hmCfg, ok := receivers["host_metrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "25s", hmCfg["collection_interval"])
 
@@ -3019,7 +3019,7 @@ func TestRetrieve_MultipleHostMetricsSourcePolicies_FaultIsolation_FirstPolicyIn
 	require.True(t, ok)
 	pipelineReceivers, ok := metricsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.Contains(t, pipelineReceivers, "hostmetrics/googlecontrolplane")
+	require.Contains(t, pipelineReceivers, "host_metrics/googlecontrolplane")
 	require.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
@@ -3783,7 +3783,7 @@ func TestRetrieve_ActivePolicySetWithUdpLogSource(t *testing.T) {
 	assert.Contains(t, receivers, recID)
 
 	processors := conf.Get("service::pipelines::logs/googlecontrolplane::processors")
-	assert.Contains(t, processors, "resourcedetection/googlecontrolplane")
+	assert.Contains(t, processors, "resource_detection/googlecontrolplane")
 	assert.Contains(t, processors, "transform/googlecontrolplane")
 	assert.Contains(t, processors, "googlepolicy")
 

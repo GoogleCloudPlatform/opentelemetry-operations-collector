@@ -205,11 +205,14 @@ processors:
                 - delete_key(attributes, "gcp.telemetry_type")
 receivers:
     journald/googlecontrolplane:
+        convert_message_bytes: false
         convert_to_semantic_conventions: false
         operators:
             - expr: (body._COMM != nil && body._COMM == "otelcol-google") || (body._SYSTEMD_UNIT != nil && body._SYSTEMD_UNIT == "otelcol-google.service") || (body.SYSLOG_IDENTIFIER != nil && body.SYSLOG_IDENTIFIER == "otelcol-google")
               id: exclude_collector_logs
               type: filter
+            - id: decode_journald_bytes
+              type: google_journald_decode_bytes
             - id: parse_journald_priority
               if: type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]
               mapping:

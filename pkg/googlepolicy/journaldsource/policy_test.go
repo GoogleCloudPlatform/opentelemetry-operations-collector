@@ -107,13 +107,14 @@ func TestPolicy_Evaluate(t *testing.T) {
 
 	journaldCfg, ok := receivers[receiverID.String()].(map[string]any)
 	require.True(t, ok, "journald/googlecontrolplane receiver must be present")
+	assert.Equal(t, false, journaldCfg["convert_message_bytes"])
 	assert.Equal(t, false, journaldCfg["convert_to_semantic_conventions"])
 	assert.Equal(t, "debug", journaldCfg["priority"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), journaldCfg["storage"])
 
 	operators, ok := journaldCfg["operators"].([]any)
 	require.True(t, ok, "operators key must be a slice")
-	require.Len(t, operators, 2)
+	require.Len(t, operators, 3)
 
 	op0, ok := operators[0].(map[string]any)
 	require.True(t, ok)
@@ -127,13 +128,18 @@ func TestPolicy_Evaluate(t *testing.T) {
 
 	op1, ok := operators[1].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "severity_parser", op1["type"])
-	assert.Equal(t, "parse_journald_priority", op1["id"])
-	assert.Equal(t, `type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]`, op1["if"])
-	assert.Equal(t, "body.PRIORITY", op1["parse_from"])
-	assert.Equal(t, "none", op1["preset"])
-	assert.Equal(t, true, op1["overwrite_text"])
-	mapping, ok := op1["mapping"].(map[string]any)
+	assert.Equal(t, decodeBytesOperatorType, op1["type"])
+	assert.Equal(t, decodeBytesOperatorID, op1["id"])
+
+	op2, ok := operators[2].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "severity_parser", op2["type"])
+	assert.Equal(t, "parse_journald_priority", op2["id"])
+	assert.Equal(t, `type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]`, op2["if"])
+	assert.Equal(t, "body.PRIORITY", op2["parse_from"])
+	assert.Equal(t, "none", op2["preset"])
+	assert.Equal(t, true, op2["overwrite_text"])
+	mapping, ok := op2["mapping"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{
 		"fatal":  "0",

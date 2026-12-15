@@ -80,6 +80,9 @@ func TestJournaldSourcePolicy_ReceiverConfigAndOperators(t *testing.T) {
 	}
 	jcfg := rawCfg.(*journaldreceiver.JournaldConfig)
 
+	if jcfg.InputConfig.ConvertMessageBytes {
+		t.Fatalf("expected convert_message_bytes=false, got true")
+	}
 	if jcfg.InputConfig.ConvertToSemanticConventions {
 		t.Fatalf("expected convert_to_semantic_conventions=false, got true")
 	}
@@ -89,8 +92,8 @@ func TestJournaldSourcePolicy_ReceiverConfigAndOperators(t *testing.T) {
 	if jcfg.BaseConfig.StorageID == nil || jcfg.BaseConfig.StorageID.String() != googlepolicy.StorageExtensionID.String() {
 		t.Fatalf("expected storage=%q, got %v", googlepolicy.StorageExtensionID.String(), jcfg.BaseConfig.StorageID)
 	}
-	if len(jcfg.BaseConfig.Operators) != 2 {
-		t.Fatalf("expected 2 operators, got %d", len(jcfg.BaseConfig.Operators))
+	if len(jcfg.BaseConfig.Operators) != 3 {
+		t.Fatalf("expected 3 operators, got %d", len(jcfg.BaseConfig.Operators))
 	}
 
 	observedCore, observedLogs := observer.New(zapcore.WarnLevel)
@@ -101,7 +104,11 @@ func TestJournaldSourcePolicy_ReceiverConfigAndOperators(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build exclude_collector_logs failed: %v", err)
 	}
-	sevOp, err := jcfg.BaseConfig.Operators[1].Build(set)
+	decodeOp, err := jcfg.BaseConfig.Operators[1].Build(set)
+	if err != nil {
+		t.Fatalf("build decode_journald_bytes failed: %v", err)
+	}
+	sevOp, err := jcfg.BaseConfig.Operators[2].Build(set)
 	if err != nil {
 		t.Fatalf("build parse_journald_priority failed: %v", err)
 	}
@@ -112,10 +119,14 @@ func TestJournaldSourcePolicy_ReceiverConfigAndOperators(t *testing.T) {
 	}
 	sink := &stanzaSinkOperator{BasicOperator: sinkBasic}
 
-	filterOp.SetOutputIDs([]string{sevOp.ID()})
+	filterOp.SetOutputIDs([]string{decodeOp.ID()})
+	decodeOp.SetOutputIDs([]string{sevOp.ID()})
 	sevOp.SetOutputIDs([]string{sink.ID()})
-	if err := filterOp.SetOutputs([]operator.Operator{sevOp}); err != nil {
+	if err := filterOp.SetOutputs([]operator.Operator{decodeOp}); err != nil {
 		t.Fatalf("filterOp.SetOutputs failed: %v", err)
+	}
+	if err := decodeOp.SetOutputs([]operator.Operator{sevOp}); err != nil {
+		t.Fatalf("decodeOp.SetOutputs failed: %v", err)
 	}
 	if err := sevOp.SetOutputs([]operator.Operator{sink}); err != nil {
 		t.Fatalf("sevOp.SetOutputs failed: %v", err)

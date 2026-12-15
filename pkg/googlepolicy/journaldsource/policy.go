@@ -24,6 +24,7 @@ import (
 
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza/operator"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
 	"google.golang.org/protobuf/proto"
@@ -79,6 +80,7 @@ func init() {
 	if err := googlepolicy.RegisterPolicyDriver(PolicyType, driver); err != nil {
 		panic(err)
 	}
+	operator.Register(decodeBytesOperatorType, func() operator.Builder { return newDecodeBytesConfig() })
 }
 
 // Policy represents a compiled, validated JournaldSourcePolicy ready for evaluation into Collector configuration.
@@ -165,11 +167,14 @@ func (p *Policy) Consolidate(policies []googlepolicy.SourcePolicy) (googlepolicy
 }
 
 // Evaluate produces the confmap for the journald receiver.
-// It configures an inline Stanza filter operator to automatically drop the collector's
-// own log lines across both Linux VM systemd services and containerized environments,
-// preventing self-logging amplification loops, parses systemd/syslog priority (body.PRIORITY)
-// into OpenTelemetry severity levels, and persists the journal read cursor via the shared
-// file storage extension across collector restarts.
+// It configures inline Stanza operators to automatically drop the collector's own
+// log lines across both Linux VM systemd services and containerized environments to
+// prevent self-logging amplification loops, decode journalctl JSON byte-array field
+// values into valid UTF-8 strings (replacing ill-formed UTF-8 sequences with U+FFFD
+// while preserving repeated-field arrays, with convert_message_bytes pinned false),
+// parse systemd/syslog priority (body.PRIORITY) into OpenTelemetry severity levels,
+// and persist the journal read cursor via the shared file storage extension across
+// collector restarts.
 func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("policy %q failed validation: %w", p.PolicyName(), err)
@@ -178,6 +183,7 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 	cfg := map[string]any{
 		"receivers": map[string]any{
 			receiverID.String(): map[string]any{
+				"convert_message_bytes":           false,
 				"convert_to_semantic_conventions": DefaultConvertToSemanticConventions,
 				"priority":                        DefaultPriority,
 				"storage":                         googlepolicy.StorageExtensionID.String(),
@@ -186,6 +192,10 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 						"type": "filter",
 						"id":   "exclude_collector_logs",
 						"expr": collectorLogFilterExpr,
+					},
+					map[string]any{
+						"type": decodeBytesOperatorType,
+						"id":   decodeBytesOperatorID,
 					},
 					map[string]any{
 						"type":           "severity_parser",

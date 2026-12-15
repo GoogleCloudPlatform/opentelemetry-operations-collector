@@ -215,6 +215,8 @@ receivers:
             - /var/log/app/*.log
             - /var/log/syslog
         include_file_path: true
+        retry_on_failure:
+            enabled: true
         storage: file_storage/googlecontrolplane
     nop/googlecontrolplane: {}
     otlp/default_self_metrics:

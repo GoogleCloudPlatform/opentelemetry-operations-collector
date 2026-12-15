@@ -239,6 +239,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/pkg/pdatatest v0.167.0
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/pdatatest v0.167.0/go.mod h1:wJFLKS61SU4fZHLLjbC8uEG0/LYnue0JI3q9A6B2kaY=
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/sampling v0.164.1 h1:yR01L83iH6OmWjHLIlkiLjV+wmWD2uykJdvq+aKa+x0=
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/sampling v0.164.1/go.mod h1:zoJ7QhG2bQSgxLIpH0KlbmVGIQKl1WeH5ybUU+JCCVs=
+github.com/open-telemetry/opentelemetry-collector-contrib/pkg/semconvtest v0.167.0 h1:4QxdUFq8yxMGQk/um7utpbN2RwxLS8Ls1kKlEJaGZbo=
+github.com/open-telemetry/opentelemetry-collector-contrib/pkg/semconvtest v0.167.0/go.mod h1:kLDzA9pZdoNdub/GfvK3HpOa38VSXveA4sSEgpbS5eA=
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza v0.167.0 h1:+z6b9voHO3sRwsyA2vJFnyjJZEWQ2obc1Men3MmIkzk=
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza v0.167.0/go.mod h1:IEHRtyD1eYa+cAwvhchQe62bKe8Olg70fsv6eDTGJ3E=
 github.com/open-telemetry/opentelemetry-collector-contrib/pkg/winperfcounters v0.167.0 h1:EPH4IzOrJ9Siji8C7BX4Id8XHOUUsszg7Q41RDObKRA=
@@ -247,6 +249,8 @@ github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiv
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver v0.167.0/go.mod h1:uYGU44KRys7GKz2oaBI8TAR4klJ5Bufh+ab/X9xeOWc=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.167.0 h1:qlwgmNaKOBIjFdUkHFucI42nh+oDMo1wtSyIS93NVLA=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver v0.167.0/go.mod h1:SVgq3x8odcJLcGL7ohL1vceUAZdZB5IVUh4y42+p8Hc=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver v0.167.0 h1:DsEAzSpC/UACSZD/aPPxA6+feLLjXmCfnHl4+WVf47U=
+github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver v0.167.0/go.mod h1:T/HofCvwm/kNxnGC23xuYwOUuaOWKbK/Oihw6FYG6/4=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.167.0 h1:vmLVC6efg6mgG7leW0HO1iue4X8LDwB/ehIpLrColAE=
 github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver v0.167.0/go.mod h1:EC4A8V2WdFA8LmZdIurcOlAMhyCa07fPQMjj+iEACt8=
 github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8Oi/yOhh5U=
@@ -560,6 +564,8 @@ golang.org/x/crypto v0.60.0 h1:ZZMKc4TJTB73XU6H3cfAlI5bOWTnn47DUwAop52Vv/I=
 golang.org/x/crypto v0.60.0/go.mod h1:NhOHI5RBk/SM9yMD4GtHS6kNo+dnvAWYDXffMinM6+U=
 golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 h1:s25oNkkt71YSVRWHJSL39tZCTzKKh7yuPQ43Y+Yeerk=
 golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1/go.mod h1:VuBSChp6hKKsNlZeim+zdYf6WqX/LiHrHn6IRHeBvM4=
+golang.org/x/mod v0.43.0 h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
+golang.org/x/mod v0.43.0/go.mod h1:4ec1JnuyBz5+FIVhg86UsA39YG8BpnrZdJYSNHmGzHY=
 golang.org/x/net v0.64.0 h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=
 golang.org/x/net v0.64.0/go.mod h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=
 golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=

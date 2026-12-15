@@ -18,13 +18,40 @@ package google.telemetry.policy.v1;
 
 option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1;policyv1";
 
-// Enables Linux systemd journal collection (`journald` receiver).
+// Enables Linux systemd journal collection for entries with a syslog priority
+// in `0` (emerg) through `7` (debug). Entries without a `PRIORITY` value in
+// `0` through `7` are omitted.
+//
+// Emitted LogRecord Contract:
+// - `LogRecord.body` is a structured map (`kvlist_value`) of canonical systemd
+//   journal fields conforming to `systemd.journal-fields(7)` (for example,
+//   `MESSAGE`, `PRIORITY`, `_SYSTEMD_UNIT`, `SYSLOG_IDENTIFIER`, `_PID`,
+//   `_EXE`, `_COMM`, `_CMDLINE`, `_HOSTNAME`, `_BOOT_ID`, and `__CURSOR`),
+//   excluding `__REALTIME_TIMESTAMP`. Single-valued fields are UTF-8 strings
+//   (including numeric-looking fields such as `PRIORITY` and `_PID`), with
+//   ill-formed UTF-8 byte sequences replaced with `U+FFFD`; repeated fields
+//   with the same key are emitted as arrays of UTF-8 strings. Fields smaller
+//   than 4 KiB (`< 4,096` bytes for `KEY=value`) are preserved; fields of
+//   4 KiB or larger may be truncated, omitted, or emitted as null. Because
+//   `LogRecord.body` is a map rather than a string, string matchers and regex
+//   redactions targeting `LOG_RECORD_FIELD_BODY` do not match; use
+//   `body_field_path` (for example, `["MESSAGE"]`, `["_SYSTEMD_UNIT"]`, or
+//   `["SYSLOG_IDENTIFIER"]`) instead.
+// - `LogRecord.time_unix_nano` is populated from `__REALTIME_TIMESTAMP`
+//   (microseconds since Unix epoch converted to nanoseconds).
+// - `LogRecord.severity_number` and `LogRecord.severity_text` are mapped from
+//   `PRIORITY`: `"0"` (emerg) -> `21` (`"FATAL"`), `"1"` (alert) -> `19`
+//   (`"ERROR3"`), `"2"` (crit) -> `18` (`"ERROR2"`), `"3"` (err) -> `17`
+//   (`"ERROR"`), `"4"` (warning) -> `13` (`"WARN"`), `"5"` (notice) -> `10`
+//   (`"INFO2"`), `"6"` (info) -> `9` (`"INFO"`), `"7"` (debug) -> `5`
+//   (`"DEBUG"`), and other values (such as repeated `PRIORITY` fields) -> `0`
+//   (`""`).
 //
 // Evaluation & Deduplication Semantics:
 // - Multiple JournaldSourcePolicy instances deduplicate into a single shared
 //   `journald` receiver instance.
-// - Built-in Guardrail: Automatically excludes the collector's own systemd
-//   unit to prevent self-logging amplification loops.
+// - Built-in Guardrail: Automatically excludes self-generated journal entries
+//   (across systemd services and containers) to prevent self-logging loops.
 message JournaldSourcePolicy {
   // Unique identifier for the policy within its configuration scope.
   string id = 1;

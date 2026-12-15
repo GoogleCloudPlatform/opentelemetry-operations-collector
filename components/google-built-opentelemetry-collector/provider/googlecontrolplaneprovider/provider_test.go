@@ -2642,6 +2642,8 @@ func TestRetrieve_MultipleJournaldSourcePoliciesConsolidated(t *testing.T) {
 
 	// Exactly 1 journald receiver is present
 	require.Contains(t, receivers, "journald/googlecontrolplane")
+	assert.Equal(t, false, conf.Get("receivers::journald/googlecontrolplane::convert_to_semantic_conventions"))
+	assert.Equal(t, "debug", conf.Get("receivers::journald/googlecontrolplane::priority"))
 	assert.Equal(t, "file_storage/googlecontrolplane", conf.Get("receivers::journald/googlecontrolplane::storage"))
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)

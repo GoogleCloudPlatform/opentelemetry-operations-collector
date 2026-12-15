@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/extension/googlecontrolplaneextension"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/processor/googlepolicyprocessor"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider"
+	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider/policies/selfmetrics"
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
 	xdsv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/xds/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
@@ -47,6 +48,7 @@ import (
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/udplogsource"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/google/go-cmp/cmp"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/iisreceiver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/udplogreceiver"
@@ -778,6 +780,7 @@ func testCollectorFactories() (otelcol.Factories, error) {
 
 	factories.Processors, err = otelcol.MakeFactoryMap[processor.Factory](
 		googlepolicyprocessor.NewFactory(),
+		filterprocessor.NewFactory(),
 		newResourceDetectionProcessorFactory(),
 		newTransformProcessorFactory(),
 		newStubProcessorFactory("queue_batch"),
@@ -3843,5 +3846,80 @@ service:
 	}
 	if got := workloadTraceAttrs["routing.target"]; got != "secops" {
 		t.Errorf("expected workload trace routing.target='secops', got %q", got)
+	}
+}
+
+// TestSelfMetricsAllowlist verifies end-to-end that filter/default_self_metrics
+// keeps only metrics in the curated self-observability allowlist and drops
+// non-spec internal collector metrics (such as otelcol_processor_* and
+// otelcol_process_runtime_*) before they reach the default GCP exporter.
+func TestSelfMetricsAllowlist(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+	tempDir := t.TempDir()
+	policiesDir := filepath.Join(tempDir, "policies")
+	if err := os.MkdirAll(policiesDir, 0755); err != nil {
+		t.Fatalf("failed to create policies directory: %v", err)
+	}
+
+	h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Send a workload metric so the collector exercises receiver, processor,
+	// and exporter internal telemetry instruments.
+	md := pmetric.NewMetrics()
+	m := md.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+	m.SetName("workload.allowlist.probe")
+	dp := m.SetEmptyGauge().DataPoints().AppendEmpty()
+	dp.SetIntValue(1)
+	dp.SetTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+	if _, err := pmetricotlp.NewGRPCClient(h.conn).Export(ctx, pmetricotlp.NewExportRequestFromMetrics(md)); err != nil {
+		h.col.shutdown(t)
+		t.Fatalf("failed to export workload metrics: %v\nstderr:\n%s", err, h.col.logs())
+	}
+
+	wantRequired := []string{
+		googlecontrolplaneextension.MetricPolicySetActive,
+		"otelcol_process_uptime",
+		"otelcol_process_memory_rss",
+		"otelcol_process_cpu_seconds",
+		"otelcol_receiver_accepted_metric_points",
+		"otelcol_exporter_sent_metric_points",
+	}
+
+	var gotNames map[string]int
+	ready := waitCondition(10*time.Second, 50*time.Millisecond, func() bool {
+		gotNames = collectMetricNames(h.selfMockSrv.CollectedMetrics())
+		for _, req := range wantRequired {
+			if gotNames[req] == 0 {
+				return false
+			}
+		}
+		return true
+	})
+
+	h.col.shutdown(t)
+
+	gotNames = collectMetricNames(h.selfMockSrv.CollectedMetrics())
+	if !ready {
+		t.Fatalf("timed out waiting for required self-metrics\nwant all of: %v\ngot: %v\nlogs:\n%s",
+			wantRequired, gotNames, h.col.logs())
+	}
+
+	allowed := map[string]bool{}
+	for _, name := range selfmetrics.AllowedSelfMetricNames() {
+		allowed[name] = true
+	}
+
+	var unexpected []string
+	for name := range gotNames {
+		if !allowed[name] {
+			unexpected = append(unexpected, name)
+		}
+	}
+	sort.Strings(unexpected)
+	if len(unexpected) > 0 {
+		t.Errorf("non-allowlisted self-metrics reached exporter: %v (all exported: %v)", unexpected, gotNames)
 	}
 }

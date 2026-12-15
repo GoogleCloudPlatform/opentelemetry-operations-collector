@@ -652,7 +652,10 @@ func (*Value_BytesValue) isValue_Kind() {}
 // Carries a typed number for ordering comparisons
 // (`exclusive_minimum`, `inclusive_minimum`, `exclusive_maximum`,
 // `inclusive_maximum`).
-// Exactly one variant must be set.
+// Exactly one variant must be set. Ordering predicates compare `int64` and
+// `double` values by exact mathematical value, preserving full 64-bit integer
+// precision, and evaluate `NaN` targets to `false` (prior to applying
+// `negated`). Individual target fields may restrict the allowed operand.
 type NumericValue struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The typed numeric value.
@@ -895,7 +898,16 @@ type Predicate_Existence struct {
 }
 
 type Predicate_Equality struct {
-	// Typed scalar equality match (supporting string, int64, bool, double, bytes).
+	// Matches if the target equals the specified scalar value (supporting
+	// string, int64, bool, double, bytes).
+	// Comparisons require the same scalar type, except that integer (`int64`)
+	// and floating-point (`double`) values are compared in a single numeric
+	// domain by exact mathematical value in either direction, preserving full
+	// 64-bit integer precision (for example, `42` matches `42.0`, while
+	// `2^53 + 1` does not match `2^53` as a `double`). Comparing against a
+	// `NaN` target always evaluates to `false` (prior to applying `negated`).
+	// Individual target fields may still restrict the allowed operand (for
+	// example, `LOG_RECORD_FIELD_SEVERITY_NUMBER` uses `int_value`).
 	Equality *Value `protobuf:"bytes,2,opt,name=equality,proto3,oneof"`
 }
 
@@ -935,7 +947,7 @@ type Predicate_InclusiveMaximum struct {
 
 type Predicate_Containment struct {
 	// Value containment:
-	// - For list (ArrayValue) attributes: matches if any element in the list equals this value.
+	// - For list (ArrayValue) attributes: matches if any element in the list equals this value (using the same matching semantics as `equality`).
 	// - For string fields or attribute values: matches if the string contains this value's `string_value` as a substring.
 	// - For bytes fields or attribute values: matches if the bytes contain this value's `bytes_value` as a subsequence.
 	Containment *Value `protobuf:"bytes,8,opt,name=containment,proto3,oneof"`

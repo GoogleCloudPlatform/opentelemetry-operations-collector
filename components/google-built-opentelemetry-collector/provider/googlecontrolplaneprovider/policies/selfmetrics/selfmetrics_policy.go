@@ -480,8 +480,8 @@ func selfTelemetryReceiverID(policyName string, signal pipeline.Signal) componen
 // allowedSelfMetricNames is the curated allowlist of collector
 // self-observability metrics permitted through the built-in self-metrics
 // pipeline. Every other metric produced by the collector SDK or components
-// (such as per-processor item counters, exporter queue gauges, and Go runtime
-// stats) is dropped before export.
+// (such as per-processor item counters, in-flight request gauges, and Go
+// runtime stats) is dropped before export.
 var allowedSelfMetricNames = []string{
 	// Collector process health
 	"otelcol_process_cpu_seconds",
@@ -506,6 +506,18 @@ var allowedSelfMetricNames = []string{
 	"otelcol_exporter_sent_log_records",
 	"otelcol_exporter_sent_metric_points",
 	"otelcol_exporter_sent_spans",
+
+	// Exporter queue saturation and drop visibility
+	"otelcol_exporter_enqueue_failed_log_records",
+	"otelcol_exporter_enqueue_failed_metric_points",
+	"otelcol_exporter_enqueue_failed_spans",
+	"otelcol_exporter_queue_capacity",
+	"otelcol_exporter_queue_size",
+
+	// Queue batch processor saturation and drop visibility
+	"otelcol_processor_queuebatch_enqueue_failed_items",
+	"otelcol_processor_queuebatch_queue_capacity",
+	"otelcol_processor_queuebatch_queue_size",
 
 	// Active control-plane policy set status
 	"gcp.policy.set.active",

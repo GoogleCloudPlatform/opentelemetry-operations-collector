@@ -84,24 +84,19 @@ func TestPolicy_ReceiverIDs(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, []component.ID{receiverID}, pol.LogReceiverIDs())
+	if isSupported() {
+		assert.Equal(t, []component.ID{receiverID}, pol.LogReceiverIDs())
+	} else {
+		assert.Nil(t, pol.LogReceiverIDs())
+	}
+	assert.Nil(t, (*Policy)(nil).LogReceiverIDs())
 	assert.Nil(t, pol.MetricReceiverIDs())
 	assert.Nil(t, pol.TraceReceiverIDs())
 }
 
-func TestPolicy_Evaluate(t *testing.T) {
-	t.Parallel()
+func assertJournaldReceiverConfig(t *testing.T, raw map[string]any) {
+	t.Helper()
 
-	pol, err := NewPolicyFromProto(&policyv1.JournaldSourcePolicy{
-		Id: "journald-sys",
-	})
-	require.NoError(t, err)
-
-	conf, err := pol.Evaluate(context.Background())
-	require.NoError(t, err)
-	require.NotNil(t, conf)
-
-	raw := conf.ToStringMap()
 	receivers, ok := raw["receivers"].(map[string]any)
 	require.True(t, ok, "receivers key must be a map")
 
@@ -151,6 +146,30 @@ func TestPolicy_Evaluate(t *testing.T) {
 		"info":   "6",
 		"debug":  "7",
 	}, mapping)
+}
+
+func TestPolicy_ReceiverConfig(t *testing.T) {
+	t.Parallel()
+	assertJournaldReceiverConfig(t, receiverConfig())
+}
+
+func TestPolicy_Evaluate(t *testing.T) {
+	t.Parallel()
+
+	pol, err := NewPolicyFromProto(&policyv1.JournaldSourcePolicy{
+		Id: "journald-sys",
+	})
+	require.NoError(t, err)
+
+	conf, err := pol.Evaluate(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, conf)
+
+	if isSupported() {
+		assertJournaldReceiverConfig(t, conf.ToStringMap())
+	} else {
+		assert.Empty(t, conf.ToStringMap())
+	}
 }
 
 func TestPolicy_Evaluate_InvalidPolicy(t *testing.T) {
@@ -238,7 +257,11 @@ func TestPolicy_Consolidate(t *testing.T) {
 		assert.Equal(t, "journald-1", res.PolicyName())
 		jp, ok := res.(*Policy)
 		require.True(t, ok)
-		assert.Equal(t, []component.ID{receiverID}, jp.LogReceiverIDs())
+		if isSupported() {
+			assert.Equal(t, []component.ID{receiverID}, jp.LogReceiverIDs())
+		} else {
+			assert.Nil(t, jp.LogReceiverIDs())
+		}
 	})
 
 	t.Run("invalid receiver returns error", func(t *testing.T) {

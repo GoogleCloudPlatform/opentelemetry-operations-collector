@@ -85,7 +85,8 @@ func init() {
 
 // Policy represents a compiled, validated JournaldSourcePolicy ready for evaluation into Collector configuration.
 type Policy struct {
-	proto *policyv1.JournaldSourcePolicy
+	proto     *policyv1.JournaldSourcePolicy
+	supported bool
 }
 
 var (
@@ -104,6 +105,7 @@ func NewPolicyFromProto(pb *policyv1.JournaldSourcePolicy) (*Policy, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
+	p.supported = isSupported()
 	return p, nil
 }
 
@@ -166,21 +168,11 @@ func (p *Policy) Consolidate(policies []googlepolicy.SourcePolicy) (googlepolicy
 	return p, nil
 }
 
-// Evaluate produces the confmap for the journald receiver.
-// It configures inline Stanza operators to automatically drop the collector's own
-// log lines across both Linux VM systemd services and containerized environments to
-// prevent self-logging amplification loops, decode journalctl JSON byte-array field
-// values into valid UTF-8 strings (replacing ill-formed UTF-8 sequences with U+FFFD
-// while preserving repeated-field arrays, with convert_message_bytes pinned false),
-// parse systemd/syslog priority (body.PRIORITY) into OpenTelemetry severity levels,
-// and persist the journal read cursor via the shared file storage extension across
-// collector restarts.
-func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
-	if err := p.Validate(); err != nil {
-		return nil, fmt.Errorf("policy %q failed validation: %w", p.PolicyName(), err)
-	}
-
-	cfg := map[string]any{
+// receiverConfig returns the map representation of the journald receiver configuration.
+// It is unexported and has no host dependency so that configuration generation can
+// be fully tested on all platforms and in environments without journalctl.
+func receiverConfig() map[string]any {
+	return map[string]any{
 		"receivers": map[string]any{
 			receiverID.String(): map[string]any{
 				"convert_message_bytes":           false,
@@ -219,11 +211,36 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 			},
 		},
 	}
-	return confmap.NewFromStringMap(cfg), nil
+}
+
+// Evaluate produces the confmap for the journald receiver.
+// It configures inline Stanza operators to automatically drop the collector's own
+// log lines across both Linux VM systemd services and containerized environments to
+// prevent self-logging amplification loops, decode journalctl JSON byte-array field
+// values into valid UTF-8 strings (replacing ill-formed UTF-8 sequences with U+FFFD
+// while preserving repeated-field arrays, with convert_message_bytes pinned false),
+// parse systemd/syslog priority (body.PRIORITY) into OpenTelemetry severity levels,
+// and persist the journal read cursor via the shared file storage extension across
+// collector restarts.
+// On non-Linux platforms, or on Linux hosts where journalctl is unavailable in PATH,
+// it returns an empty configuration because the upstream journald receiver cannot run there.
+func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("policy %q failed validation: %w", p.PolicyName(), err)
+	}
+	if !p.supported {
+		return confmap.New(), nil
+	}
+	return confmap.NewFromStringMap(receiverConfig()), nil
 }
 
 // LogReceiverIDs returns the component IDs of log receivers synthesized by this policy.
+// On non-Linux platforms, or on Linux hosts where journalctl is unavailable in PATH,
+// it returns nil.
 func (p *Policy) LogReceiverIDs() []component.ID {
+	if p == nil || !p.supported {
+		return nil
+	}
 	return []component.ID{receiverID}
 }
 

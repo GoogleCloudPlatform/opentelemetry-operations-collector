@@ -41,6 +41,7 @@ func byteSliceJSON(s string) []int {
 }
 
 func TestPolicy_JournaldDecodeByteArrays(t *testing.T) {
+	ensureJournalctlInPath(t)
 	otelcolBin := resolveOtelcolBinary(t)
 	tempDir := t.TempDir()
 	policiesDir := filepath.Join(tempDir, "policies")

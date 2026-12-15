@@ -39,6 +39,7 @@ import (
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/logfilter"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/logtransform"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/metricfilter"
+	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/otlpsource"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracefilter"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracesampling"
 	_ "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/tracetransform"
@@ -94,6 +95,45 @@ const (
 )
 
 var _ confmap.Provider = (*provider)(nil)
+
+type endpointProbingSourcePolicy interface {
+	googlepolicy.SourcePolicy
+	ProbeEndpoints(ctx context.Context) error
+}
+
+// probeSourceEndpointsFunc checks whether a source policy's listening endpoints
+// are available on first activation. Overridable in unit tests.
+var probeSourceEndpointsFunc = func(ctx context.Context, p endpointProbingSourcePolicy) error {
+	return p.ProbeEndpoints(ctx)
+}
+
+type consolidatedSourcePolicy struct {
+	policy    googlepolicy.SourcePolicy
+	policyIDs []string
+}
+
+func sourcePolicyReceiversActive(lastConf map[string]any, sp googlepolicy.SourcePolicy) bool {
+	if lastConf == nil {
+		return false
+	}
+	receivers, ok := lastConf["receivers"].(map[string]any)
+	if !ok {
+		return false
+	}
+	allIDs := make([]component.ID, 0, len(sp.LogReceiverIDs())+len(sp.MetricReceiverIDs())+len(sp.TraceReceiverIDs()))
+	allIDs = append(allIDs, sp.LogReceiverIDs()...)
+	allIDs = append(allIDs, sp.MetricReceiverIDs()...)
+	allIDs = append(allIDs, sp.TraceReceiverIDs()...)
+	if len(allIDs) == 0 {
+		return false
+	}
+	for _, id := range allIDs {
+		if _, exists := receivers[id.String()]; !exists {
+			return false
+		}
+	}
+	return true
+}
 
 type provider struct {
 	logger *zap.Logger
@@ -314,6 +354,12 @@ func (p *provider) getOrEvaluateActivePolicySet(ctx context.Context) (*confmap.R
 		p.mu.Unlock()
 		return ret, nil
 	}
+	if p.cachedRet != nil {
+		// A reload was triggered and the previous service is shutting down or has
+		// shut down; clear lastConf so first-activation endpoint probes run fresh
+		// rather than trusting pre-shutdown receiver ownership.
+		p.lastConf = nil
+	}
 	p.cachedRet = nil
 	p.cachedRevID = ""
 	p.mu.Unlock()
@@ -336,6 +382,7 @@ func (p *provider) evaluateActivePolicySet(ctx context.Context) (*confmap.Retrie
 
 	p.mu.Lock()
 	manager := p.manager
+	lastConf := p.lastConf
 	p.mu.Unlock()
 
 	// When the active policy manager implements FleetMetadataProvider (such as
@@ -409,7 +456,7 @@ func (p *provider) evaluateActivePolicySet(ctx context.Context) (*confmap.Retrie
 			activePolicySet.FailedPolicies = failed
 		}
 
-		ret, isBuiltinErr, err := p.evaluatePolicySet(ctx, collectorID, fleetID, activePolicySet)
+		ret, isBuiltinErr, err := p.evaluatePolicySet(ctx, collectorID, fleetID, activePolicySet, lastConf)
 		if err == nil {
 			if !isBuiltinFallback && manager != nil {
 				manager.PolicyEvaluationResult(activePolicySet.RevisionID, nil)
@@ -433,7 +480,7 @@ func (p *provider) evaluateActivePolicySet(ctx context.Context) (*confmap.Retrie
 	}
 }
 
-func (p *provider) evaluatePolicySet(ctx context.Context, collectorID string, fleetID string, activePolicySet *googlepolicy.PolicySet) (*confmap.Retrieved, bool, error) {
+func (p *provider) evaluatePolicySet(ctx context.Context, collectorID string, fleetID string, activePolicySet *googlepolicy.PolicySet, lastConf map[string]any) (*confmap.Retrieved, bool, error) {
 	for _, fp := range activePolicySet.FailedPolicies {
 		var extraOpts []event.PolicyEvaluateErrorEventOption
 		if fp.Class != "" {
@@ -577,36 +624,48 @@ func (p *provider) evaluatePolicySet(ctx context.Context, collectorID string, fl
 	sourcePolicies := p.consolidateSourcePolicies(ctx, activePolicySet, activePolicySet.LoadPoliciesOfClass(googlepolicy.PolicyClassSource))
 
 	appliedSelfMetrics := false
-	for _, sp := range sourcePolicies {
-		srcPolicy, ok := sp.(googlepolicy.SourcePolicy)
-		if !ok {
-			p.recordPolicyEvaluateError(ctx, sp.PolicyName(), activePolicySet, fmt.Errorf("source policy %q does not implement SourcePolicy", sp.PolicyName()), event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
-			continue
+	for _, entry := range sourcePolicies {
+		srcPolicy := entry.policy
+		recordSourceErr := func(prefix string, err error) {
+			for _, policyID := range entry.policyIDs {
+				wrapped := err
+				if prefix != "" {
+					wrapped = fmt.Errorf("%s %q: %w", prefix, policyID, err)
+				}
+				p.recordPolicyEvaluateError(ctx, policyID, activePolicySet, wrapped, event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
+			}
 		}
 
 		if dedicated, ok := srcPolicy.(googlepolicy.DedicatedPipelineSourcePolicy); ok {
 			policyConf, err := p.evaluateDedicatedSourcePolicy(ctx, collectorID, fleetID, dedicated, destPolicy, preProcessLogIDs, preProcessMetricIDs, preProcessTraceIDs)
 			if err != nil {
-				p.recordPolicyEvaluateError(ctx, sp.PolicyName(), activePolicySet, err, event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
+				recordSourceErr("", err)
 				continue
 			}
 			if err := conf.Merge(policyConf); err != nil {
-				p.recordPolicyEvaluateError(ctx, sp.PolicyName(), activePolicySet, fmt.Errorf("failed to merge config for source policy %q: %w", sp.PolicyName(), err), event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
+				recordSourceErr("failed to merge config for source policy", err)
 				continue
 			}
-			if sp.PolicyType() == selfmetrics.PolicyType {
+			if srcPolicy.PolicyType() == selfmetrics.PolicyType {
 				appliedSelfMetrics = true
 			}
 			continue
 		}
 
+		if prober, ok := srcPolicy.(endpointProbingSourcePolicy); ok && !sourcePolicyReceiversActive(lastConf, srcPolicy) {
+			if err := probeSourceEndpointsFunc(ctx, prober); err != nil {
+				recordSourceErr("failed to evaluate source policy", err)
+				continue
+			}
+		}
+
 		policyConf, err := srcPolicy.Evaluate(ctx)
 		if err != nil {
-			p.recordPolicyEvaluateError(ctx, sp.PolicyName(), activePolicySet, fmt.Errorf("failed to evaluate source policy %q: %w", sp.PolicyName(), err), event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
+			recordSourceErr("failed to evaluate source policy", err)
 			continue
 		}
 		if err := conf.Merge(cleanConf(policyConf)); err != nil {
-			p.recordPolicyEvaluateError(ctx, sp.PolicyName(), activePolicySet, fmt.Errorf("failed to merge config for source policy %q: %w", sp.PolicyName(), err), event.WithPolicyEvaluateErrorEventPolicyClass(event.PolicyClassSource))
+			recordSourceErr("failed to merge config for source policy", err)
 			continue
 		}
 
@@ -793,8 +852,9 @@ func deduplicateComponentIDs(ids []component.ID) []component.ID {
 }
 
 // consolidateSourcePolicies groups source policies by policy type and consolidates
-// policies that implement ConsolidatableSourcePolicy into a single shared receiver policy.
-func (p *provider) consolidateSourcePolicies(ctx context.Context, activePolicySet *googlepolicy.PolicySet, policies []googlepolicy.Policy) []googlepolicy.Policy {
+// policies that implement ConsolidatableSourcePolicy into a single shared receiver policy,
+// preserving all constituent policy IDs for error attribution.
+func (p *provider) consolidateSourcePolicies(ctx context.Context, activePolicySet *googlepolicy.PolicySet, policies []googlepolicy.Policy) []consolidatedSourcePolicy {
 	groups := make(map[string][]googlepolicy.SourcePolicy)
 	var typeOrder []string
 	for _, pol := range policies {
@@ -810,7 +870,7 @@ func (p *provider) consolidateSourcePolicies(ctx context.Context, activePolicySe
 		groups[t] = append(groups[t], sp)
 	}
 
-	var consolidated []googlepolicy.Policy
+	var consolidated []consolidatedSourcePolicy
 	for _, t := range typeOrder {
 		group := groups[t]
 		if len(group) == 0 {
@@ -829,13 +889,19 @@ func (p *provider) consolidateSourcePolicies(ctx context.Context, activePolicySe
 				continue
 			}
 			if len(validPolicies) == 1 {
-				consolidated = append(consolidated, validPolicies[0])
+				consolidated = append(consolidated, consolidatedSourcePolicy{
+					policy:    validPolicies[0],
+					policyIDs: []string{validPolicies[0].PolicyName()},
+				})
 				continue
 			}
 			consolidatable, ok := validPolicies[0].(googlepolicy.ConsolidatableSourcePolicy)
 			if !ok {
 				for _, sp := range validPolicies {
-					consolidated = append(consolidated, sp)
+					consolidated = append(consolidated, consolidatedSourcePolicy{
+						policy:    sp,
+						policyIDs: []string{sp.PolicyName()},
+					})
 				}
 				continue
 			}
@@ -846,10 +912,20 @@ func (p *provider) consolidateSourcePolicies(ctx context.Context, activePolicySe
 				}
 				continue
 			}
-			consolidated = append(consolidated, merged)
+			ids := make([]string, len(validPolicies))
+			for i, sp := range validPolicies {
+				ids[i] = sp.PolicyName()
+			}
+			consolidated = append(consolidated, consolidatedSourcePolicy{
+				policy:    merged,
+				policyIDs: ids,
+			})
 		} else {
 			for _, sp := range group {
-				consolidated = append(consolidated, sp)
+				consolidated = append(consolidated, consolidatedSourcePolicy{
+					policy:    sp,
+					policyIDs: []string{sp.PolicyName()},
+				})
 			}
 		}
 	}

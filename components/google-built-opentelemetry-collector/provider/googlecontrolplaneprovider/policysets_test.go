@@ -45,7 +45,10 @@ func TestPolicySets(t *testing.T) {
 		t.Run(entry.Name(), func(t *testing.T) {
 			resetGlobals()
 			CollectorID = "76728b45-8fcf-4cc8-a09e-c67283bfa79c"
+			origProbe := probeSourceEndpointsFunc
+			probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error { return nil }
 			t.Cleanup(func() {
+				probeSourceEndpointsFunc = origProbe
 				resetGlobals()
 			})
 			t.Setenv("FLEET_ID", "1234")

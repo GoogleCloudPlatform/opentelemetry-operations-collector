@@ -4,11 +4,11 @@ package metadata
 
 import (
 	"go.opentelemetry.io/collector/component"
-	"go.opentelemetry.io/collector/filter"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/xpdata/xhash"
 	"go.opentelemetry.io/collector/receiver"
+	"go.opentelemetry.io/collector/strmatch"
 	"slices"
 	"time"
 )
@@ -1384,8 +1384,8 @@ type MetricsBuilder struct {
 	metricsCapacity                         int                  // maximum observed number of metrics per resource.
 	metricsBuffer                           pmetric.Metrics      // accumulates metrics data before emitting.
 	buildInfo                               component.BuildInfo  // contains version information.
-	resourceAttributeIncludeFilter          map[string]filter.Filter
-	resourceAttributeExcludeFilter          map[string]filter.Filter
+	resourceAttributeIncludeFilter          map[string]strmatch.Matcher
+	resourceAttributeExcludeFilter          map[string]strmatch.Matcher
 	metricGpuDcgmClockFrequency             metricGpuDcgmClockFrequency
 	metricGpuDcgmClockThrottleDurationTime  metricGpuDcgmClockThrottleDurationTime
 	metricGpuDcgmCodecDecoderUtilization    metricGpuDcgmCodecDecoderUtilization
@@ -1443,26 +1443,26 @@ func NewMetricsBuilder(mbc MetricsBuilderConfig, settings receiver.Settings, opt
 		metricGpuDcgmTemperature:                newMetricGpuDcgmTemperature(mbc.Metrics.GpuDcgmTemperature),
 		metricGpuDcgmUtilization:                newMetricGpuDcgmUtilization(mbc.Metrics.GpuDcgmUtilization),
 		metricGpuDcgmXidErrors:                  newMetricGpuDcgmXidErrors(mbc.Metrics.GpuDcgmXidErrors),
-		resourceAttributeIncludeFilter:          make(map[string]filter.Filter),
-		resourceAttributeExcludeFilter:          make(map[string]filter.Filter),
+		resourceAttributeIncludeFilter:          make(map[string]strmatch.Matcher),
+		resourceAttributeExcludeFilter:          make(map[string]strmatch.Matcher),
 	}
 	if mbc.ResourceAttributes.GpuModel.MetricsInclude != nil {
-		mb.resourceAttributeIncludeFilter["gpu.model"] = filter.CreateFilter(mbc.ResourceAttributes.GpuModel.MetricsInclude)
+		mb.resourceAttributeIncludeFilter["gpu.model"] = strmatch.New(mbc.ResourceAttributes.GpuModel.MetricsInclude)
 	}
 	if mbc.ResourceAttributes.GpuModel.MetricsExclude != nil {
-		mb.resourceAttributeExcludeFilter["gpu.model"] = filter.CreateFilter(mbc.ResourceAttributes.GpuModel.MetricsExclude)
+		mb.resourceAttributeExcludeFilter["gpu.model"] = strmatch.New(mbc.ResourceAttributes.GpuModel.MetricsExclude)
 	}
 	if mbc.ResourceAttributes.GpuNumber.MetricsInclude != nil {
-		mb.resourceAttributeIncludeFilter["gpu.number"] = filter.CreateFilter(mbc.ResourceAttributes.GpuNumber.MetricsInclude)
+		mb.resourceAttributeIncludeFilter["gpu.number"] = strmatch.New(mbc.ResourceAttributes.GpuNumber.MetricsInclude)
 	}
 	if mbc.ResourceAttributes.GpuNumber.MetricsExclude != nil {
-		mb.resourceAttributeExcludeFilter["gpu.number"] = filter.CreateFilter(mbc.ResourceAttributes.GpuNumber.MetricsExclude)
+		mb.resourceAttributeExcludeFilter["gpu.number"] = strmatch.New(mbc.ResourceAttributes.GpuNumber.MetricsExclude)
 	}
 	if mbc.ResourceAttributes.GpuUUID.MetricsInclude != nil {
-		mb.resourceAttributeIncludeFilter["gpu.uuid"] = filter.CreateFilter(mbc.ResourceAttributes.GpuUUID.MetricsInclude)
+		mb.resourceAttributeIncludeFilter["gpu.uuid"] = strmatch.New(mbc.ResourceAttributes.GpuUUID.MetricsInclude)
 	}
 	if mbc.ResourceAttributes.GpuUUID.MetricsExclude != nil {
-		mb.resourceAttributeExcludeFilter["gpu.uuid"] = filter.CreateFilter(mbc.ResourceAttributes.GpuUUID.MetricsExclude)
+		mb.resourceAttributeExcludeFilter["gpu.uuid"] = strmatch.New(mbc.ResourceAttributes.GpuUUID.MetricsExclude)
 	}
 
 	for _, op := range options {

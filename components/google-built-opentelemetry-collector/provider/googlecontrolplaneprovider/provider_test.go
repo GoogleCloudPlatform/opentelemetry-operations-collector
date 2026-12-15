@@ -2654,6 +2654,8 @@ func TestRetrieve_MultipleJournaldSourcePoliciesConsolidated(t *testing.T) {
 
 	// Exactly 1 journald receiver is present
 	require.Contains(t, receivers, "journald/googlecontrolplane")
+	assert.Equal(t, false, conf.Get("receivers::journald/googlecontrolplane::convert_to_semantic_conventions"))
+	assert.Equal(t, "debug", conf.Get("receivers::journald/googlecontrolplane::priority"))
 	assert.Equal(t, "file_storage/googlecontrolplane", conf.Get("receivers::journald/googlecontrolplane::storage"))
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
@@ -2845,6 +2847,7 @@ func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {
 	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "60s", hmCfg["collection_interval"])
+	assert.Equal(t, "5s", hmCfg["initial_delay"])
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)
@@ -2919,6 +2922,7 @@ func TestRetrieve_MultipleHostMetricsSourcePoliciesConsolidated(t *testing.T) {
 	hmCfg, ok := receivers["hostmetrics/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "30s", hmCfg["collection_interval"])
+	assert.Equal(t, "5s", hmCfg["initial_delay"])
 
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)

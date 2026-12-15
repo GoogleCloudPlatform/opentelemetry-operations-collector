@@ -1,0 +1,138 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CouchDB: log (access and general entries) plus native receiver metrics,
+# shaped to match the Ops Agent's couchdb log entries and couchdb metric types.
+#
+# Parameters (environment variables of the collector service):
+#   GBOC_COUCHDB_LOG       log path or glob (default /var/log/couchdb/couchdb.log)
+#   GBOC_COUCHDB_ENDPOINT  base URL         (default http://127.0.0.1:5984)
+#   GBOC_COUCHDB_USERNAME  monitoring user  (required, no default)
+#   GBOC_COUCHDB_PASSWORD  its password     (required, no default)
+# Keep the two required variables in a root-only environment file
+# (see collector.env.example), never in this file.
+#
+# Build support and validation status: ../references/compatibility-and-limitations.md
+# Log collection starts at the end of each file and keeps no checkpoint, so
+# lines written while the collector is stopped are not collected. This is the
+# behaviour that was validated; see the reference above before changing it.
+receivers:
+  filelog/couchdb:
+    include:
+      - ${env:GBOC_COUCHDB_LOG:-/var/log/couchdb/couchdb.log}
+    start_at: end
+    multiline:
+      line_start_pattern: '^\[\w+\]'
+    operators:
+      # Same shape as the Ops Agent pipeline: keep the raw line in body.message so
+      # an entry that matches neither regex still exports as jsonPayload.message.
+      - type: move
+        from: body
+        to: body.message
+      # Ops Agent tries the access-log regex first and falls back to the general one.
+      - type: router
+        routes:
+          - expr: 'body.message matches `^\[(?P<level>\w*)\] (?P<timestamp>[\d\-\.:TZ]+) (?P<node>\S+)@(?P<host>[^\s]+) <(?P<pid>[^ ]*)> [\w-]+ (?P<http_request_serverIp>[^ ]*) (?P<http_request_remoteIp>[^ ]*) (?P<message>(?P<remote_user>[^ ]*) (?P<http_request_requestMethod>[^ ]*) (?P<path>[^ ]*) (?P<http_request_status>[^ ]*) (?P<status_message>[^ ]*) (?P<http_request_responseSize>[\d]*)$)`'
+            output: couchdb_access
+        default: couchdb_general
+      - id: couchdb_access
+        type: regex_parser
+        parse_from: body.message
+        parse_to: body
+        regex: '^\[(?P<level>\w*)\] (?P<timestamp>[\d\-\.:TZ]+) (?P<node>\S+)@(?P<host>[^\s]+) <(?P<pid>[^ ]*)> [\w-]+ (?P<http_request_serverIp>[^ ]*) (?P<http_request_remoteIp>[^ ]*) (?P<message>(?P<remote_user>[^ ]*) (?P<http_request_requestMethod>[^ ]*) (?P<path>[^ ]*) (?P<http_request_status>[^ ]*) (?P<status_message>[^ ]*) (?P<http_request_responseSize>[\d]*)$)'
+        timestamp:
+          parse_from: body.timestamp
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+        output: couchdb_done
+      - id: couchdb_general
+        type: regex_parser
+        parse_from: body.message
+        parse_to: body
+        regex: '^\[(?P<level>\w*)\] (?P<timestamp>[\d\-\.:TZ]+) (?P<node>\S+)@(?P<host>[^\s]+) (?P<message>[\s\S]*(?:<(?P<pid>[^>]+)>)[\s\S]*)'
+        timestamp:
+          parse_from: body.timestamp
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+        output: couchdb_done
+      - id: couchdb_done
+        type: noop
+
+  couchdb:
+    endpoint: ${env:GBOC_COUCHDB_ENDPOINT:-http://127.0.0.1:5984}
+    username: ${env:GBOC_COUCHDB_USERNAME}
+    password: ${env:GBOC_COUCHDB_PASSWORD}
+    collection_interval: 60s
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resourcedetection:
+    detectors: [gcp]
+    timeout: 10s
+
+  batch:
+    send_batch_max_size: 200
+    send_batch_size: 200
+    timeout: 5s
+
+  transform/couchdb:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(body["http_request_status"], Int(body["http_request_status"])) where body["http_request_status"] != nil and body["http_request_status"] != ""
+          - set(attributes["gcp.http_request"]["serverIp"], body["http_request_serverIp"]) where body["http_request_serverIp"] != nil
+          - set(attributes["gcp.http_request"]["remoteIp"], body["http_request_remoteIp"]) where body["http_request_remoteIp"] != nil
+          - set(attributes["gcp.http_request"]["requestMethod"], body["http_request_requestMethod"]) where body["http_request_requestMethod"] != nil
+          - set(attributes["gcp.http_request"]["status"], body["http_request_status"]) where body["http_request_status"] != nil and body["http_request_status"] != ""
+          - set(attributes["gcp.http_request"]["responseSize"], body["http_request_responseSize"]) where body["http_request_responseSize"] != nil and body["http_request_responseSize"] != ""
+          - delete_key(body, "http_request_serverIp")
+          - delete_key(body, "http_request_remoteIp")
+          - delete_key(body, "http_request_requestMethod")
+          - delete_key(body, "http_request_status")
+          - delete_key(body, "http_request_responseSize")
+          - delete_key(body, "timestamp")
+          - set(severity_text, "EMERGENCY") where body["level"] == "emerg"
+          - set(severity_text, "EMERGENCY") where body["level"] == "emergency"
+          - set(severity_text, "ALERT") where body["level"] == "alert"
+          - set(severity_text, "CRITICAL") where body["level"] == "crit"
+          - set(severity_text, "CRITICAL") where body["level"] == "critical"
+          - set(severity_text, "ERROR") where body["level"] == "error"
+          - set(severity_text, "ERROR") where body["level"] == "err"
+          - set(severity_text, "WARNING") where body["level"] == "warn"
+          - set(severity_text, "WARNING") where body["level"] == "warning"
+          - set(severity_text, "NOTICE") where body["level"] == "notice"
+          - set(severity_text, "INFO") where body["level"] == "info"
+          - set(severity_text, "DEBUG") where body["level"] == "debug"
+          - set(severity_number, 0) where severity_text != ""
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/couchdb")
+          - set(attributes["gcp.log_name"], "couchdb")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: couchdb
+
+service:
+  pipelines:
+    logs/couchdb:
+      receivers: [filelog/couchdb]
+      processors: [memory_limiter, transform/couchdb, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/couchdb:
+      receivers: [couchdb]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]

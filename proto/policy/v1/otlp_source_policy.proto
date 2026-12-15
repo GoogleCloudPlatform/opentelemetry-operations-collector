@@ -1,0 +1,52 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package google.telemetry.policy.v1;
+
+option go_package = "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1;policyv1";
+
+// Enables the canonical local OTLP receiver (`otlp`) on IPv4 loopback
+// (`127.0.0.1:4317` for gRPC and `127.0.0.1:4318` for HTTP) so instrumented
+// applications on the host can send logs, metrics, and traces to the collector.
+//
+// Valid Policies:
+// - `id` is a non-empty, non-whitespace string identifying the policy within
+//   its configuration scope.
+//
+// Invalid Policies (Rejected Atomically / Fail-Open):
+// - Empty or whitespace-only `id`.
+// - Unknown protobuf fields (rejected atomically so future schema extensions
+//   are never applied partially).
+//
+// Evaluation, Deduplication & Security Guardrails:
+// - Default Disposition (Opt-In): Local OTLP reception is disabled by default
+//   (no local OTLP ports are opened) unless at least one valid
+//   `OtlpSourcePolicy` is configured.
+// - Order-Independent Deduplication: Multiple valid `OtlpSourcePolicy`
+//   instances deduplicate into a single shared `otlp` receiver wired to the
+//   canonical logs, metrics, and traces pipelines (order-independent and
+//   idempotent).
+// - Plaintext & Loopback Isolation: Both `127.0.0.1:4317` (gRPC) and
+//   `127.0.0.1:4318` (HTTP) run plaintext without TLS or client
+//   authentication, bound strictly to IPv4 loopback (never wildcard `0.0.0.0` or
+//   `[::]`). This blocks remote network ingress while allowing any local
+//   process sharing the host or pod loopback network namespace to send
+//   telemetry once enabled.
+message OtlpSourcePolicy {
+  // Unique identifier for the policy within its configuration scope. Required;
+  // must be non-empty and non-whitespace.
+  string id = 1;
+}

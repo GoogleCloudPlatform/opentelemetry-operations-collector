@@ -205,12 +205,13 @@ processors:
                 - delete_key(attributes, "gcp.telemetry_type")
 receivers:
     journald/googlecontrolplane:
+        convert_to_semantic_conventions: false
         operators:
             - expr: (body._COMM != nil && body._COMM == "otelcol-google") || (body._SYSTEMD_UNIT != nil && body._SYSTEMD_UNIT == "otelcol-google.service") || (body.SYSLOG_IDENTIFIER != nil && body.SYSLOG_IDENTIFIER == "otelcol-google")
               id: exclude_collector_logs
               type: filter
             - id: parse_journald_priority
-              if: body.PRIORITY != nil
+              if: type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]
               mapping:
                 debug: "7"
                 error: "3"
@@ -222,7 +223,9 @@ receivers:
                 warn: "4"
               overwrite_text: true
               parse_from: body.PRIORITY
+              preset: none
               type: severity_parser
+        priority: debug
         storage: file_storage/googlecontrolplane
     nop/googlecontrolplane: {}
     otlp/default_self_metrics:

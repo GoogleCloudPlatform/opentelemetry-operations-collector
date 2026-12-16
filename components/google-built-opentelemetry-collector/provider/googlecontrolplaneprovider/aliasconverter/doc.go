@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package aliasconverter provides a temporary confmap.Converter that keeps
-// external config overlays using legacy googlecontrolplane component type
-// aliases working after the provider switched to canonical lower_snake_case
-// names.
+// Package aliasconverter provides a temporary warn-only confmap.Converter that
+// logs a warning when an external config overlay defines a legacy
+// googlecontrolplane component type alias alongside the matching canonical
+// lower_snake_case component.
 //
 // TODO: Remove this package and the temporary
 // templates/google-built-opentelemetry-collector/manifest.yaml.go.tmpl override

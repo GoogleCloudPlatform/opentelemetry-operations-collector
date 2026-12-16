@@ -111,6 +111,9 @@ func verifyCompiledHostMetricsPolicy(t *testing.T, pol googlepolicy.Policy) {
 	if hmCfg["collection_interval"] != expectedIntervalStr {
 		t.Fatalf("collection_interval mismatch: got %v, want %v", hmCfg["collection_interval"], expectedIntervalStr)
 	}
+	if hmCfg["initial_delay"] != defaultInitialDelay.String() {
+		t.Fatalf("initial_delay mismatch: got %v, want %v", hmCfg["initial_delay"], defaultInitialDelay.String())
+	}
 
 	scrapers, ok := hmCfg["scrapers"].(map[string]any)
 	if !ok {

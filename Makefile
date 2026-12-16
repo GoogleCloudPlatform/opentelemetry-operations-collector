@@ -46,7 +46,7 @@ update-otelopscol-components: COMPONENT_DIR := components/otelopscol
 update-google-otel-components update-otelopscol-components: DISTROGEN_QUERY := go run ./cmd/distrogen query --spec $(SPEC_FILE) --field
 update-google-otel-components update-otelopscol-components: export OTEL_VERSION = v$(shell $(DISTROGEN_QUERY) opentelemetry_version)
 update-google-otel-components update-otelopscol-components: export OTEL_CONTRIB_VERSION = v$(shell $(DISTROGEN_QUERY) opentelemetry_contrib_version)
-update-google-otel-components update-otelopscol-components: export OPERATIONS_COLLECTOR_VERSION = v$(shell $(DISTROGEN_QUERY) version)
+update-google-otel-components update-otelopscol-components: export OPERATIONS_COLLECTOR_VERSION = v$(patsubst v%,%,$(shell $(DISTROGEN_QUERY) version))
 update-google-otel-components update-otelopscol-components: go.work install-tools
 	cd $(COMPONENT_DIR) && PATH="$(TOOLS_DIR):${PATH}" $(MAKE) update-components
 
@@ -279,9 +279,9 @@ TOOL_LIST ?= github.com/google/addlicense \
 .PHONY: install-tools
 install-tools: tools-dir
 	cd internal/tools && \
-	GOBIN=$(TOOLS_DIR) go install \
+	GOWORK=off GOBIN=$(TOOLS_DIR) go install \
 	$(TOOL_LIST)
-	GOBIN=$(TOOLS_DIR) go install ./cmd/distrogen
+	GOWORK=off GOBIN=$(TOOLS_DIR) go install ./cmd/distrogen
 
 ADDLICENSE_IGNORES = -ignore "**/.tools/**/*" \
 					-ignore "**/dist/**/*" \

@@ -25,18 +25,16 @@ processors:
   # Leave only resulting saasmanagement metrics.
   # We need this to drop `docker_stats` metrics which we used as a basis to create saasmanagement metrics.
   filter/ucp_internal_docker_after_transform:
-    metrics:
-      include:
-        match_type: strict
-        metric_names:
-        - "saasmanagement.googleapis.com/instance/vm/container/memory/usage"
-        - "saasmanagement.googleapis.com/instance/vm/container/memory/limit"
-        - "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_percent"
-        - "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_time"
-        - "saasmanagement.googleapis.com/instance/vm/container/network/received_bytes_count"
-        - "saasmanagement.googleapis.com/instance/vm/container/network/sent_bytes_count"
-        - "saasmanagement.googleapis.com/instance/vm/container/restart_count"
-        - "saasmanagement.googleapis.com/instance/vm/container/image_metadata"
+    metric_conditions:
+      - >-
+        metric.name != "saasmanagement.googleapis.com/instance/vm/container/memory/usage"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/memory/limit"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_percent"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/cpu/usage_time"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/network/received_bytes_count"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/network/sent_bytes_count"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/restart_count"
+        and metric.name != "saasmanagement.googleapis.com/instance/vm/container/image_metadata"
 
   transform/ucp_internal_docker_set_container_name:
     metric_statements:

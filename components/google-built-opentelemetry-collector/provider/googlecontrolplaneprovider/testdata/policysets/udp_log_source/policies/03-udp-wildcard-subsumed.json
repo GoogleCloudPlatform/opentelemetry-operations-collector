@@ -1,0 +1,5 @@
+{
+  "type": "udp_log_source",
+  "id": "udp_wildcard_subsumed",
+  "listen_address": "127.0.0.1:5514"
+}

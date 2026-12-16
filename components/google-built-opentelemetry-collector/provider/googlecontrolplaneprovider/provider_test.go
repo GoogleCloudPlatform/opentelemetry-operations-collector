@@ -3351,7 +3351,7 @@ func TestRetrieve_SourcePolicyWithConnectorPipelineMergesCleanly(t *testing.T) {
 	canonicalProcs, ok := conf.Get("service::pipelines::metrics/googlecontrolplane::processors").([]any)
 	require.True(t, ok)
 	assert.Equal(t, []any{
-		"resourcedetection/googlecontrolplane",
+		"resource_detection/googlecontrolplane",
 		"transform/googlecontrolplane",
 		"googlepolicy",
 	}, canonicalProcs[:3])

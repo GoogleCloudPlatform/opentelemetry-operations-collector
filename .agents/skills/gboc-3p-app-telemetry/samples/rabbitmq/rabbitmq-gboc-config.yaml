@@ -1,0 +1,179 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# RabbitMQ 3.8+ -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY RabbitMQ telemetry, matching the Ops Agent's RabbitMQ receivers:
+#   Logs    -> Cloud Logging:    rabbitmq
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/rabbitmq.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Let it read the RabbitMQ logs.
+#      rabbit@<host>.log belongs to the rabbitmq group; on Debian/Ubuntu the package also writes
+#      rabbitmq-server*.log as root, and the Ops Agent's rabbit*.log pattern includes them:
+#        sudo usermod -a -G rabbitmq otelcol-google
+#        sudo setfacl -m u:otelcol-google:rx /var/log/rabbitmq
+#        sudo setfacl -d -m u:otelcol-google:r /var/log/rabbitmq
+#        sudo setfacl -m u:otelcol-google:r /var/log/rabbitmq/*.log
+#   2. The metrics come from the management plugin (sudo rabbitmq-plugins enable rabbitmq_management).
+#      Create a user with the "monitoring" tag (as in the Ops Agent docs) and give it read access
+#      to every vhost you want to see:
+#        sudo rabbitmqctl add_user otel <password>
+#        sudo rabbitmqctl set_user_tags otel monitoring
+#        sudo rabbitmqctl set_permissions -p <vhost> otel "" "" ".*"
+#      and put the password in /etc/otelcol-google/otelcol-google.conf as  RABBITMQ_PASSWORD=<password>
+#   3. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol-google/rabbitmq
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/rabbitmq:
+    include:
+      - /var/log/rabbitmq/rabbit*.log   # CHANGE ME if RABBITMQ_LOGS points elsewhere
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false            # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true  # keep lines exactly as written (like the Ops Agent)
+    preserve_trailing_whitespaces: true
+    multiline:                          # like the Ops Agent: an entry starts with a timestamp with a +hh:mm offset
+      line_start_pattern: '^\d+-\d+-\d+ \d+:\d+:\d+\.\d+\+\d+:\d+'
+    operators:
+      # The Ops Agent tries two formats. Its regexes work line by line ((?m) here): for an entry of
+      # several lines, the first line is parsed and the other lines are not kept, like the Ops Agent.
+      - type: router
+        routes:
+          - output: rabbitmq_with_offset
+            expr: 'body matches "(?m)^\\d+-\\d+-\\d+\\s+\\d+:\\d+:\\d+[.,]\\d+\\+\\d+:\\d+ \\[\\w+\\] <\\d+\\.\\d+\\.\\d+> .*$"'
+          - output: rabbitmq_no_offset
+            expr: 'body matches "(?m)^\\d+-\\d+-\\d+\\s+\\d+:\\d+:\\d+[.,]\\d+\\d+\\d+ \\[\\w+\\] <\\d+\\.\\d+\\.\\d+> .*$"'
+        default: rabbitmq_unparsed
+      - type: regex_parser
+        id: rabbitmq_with_offset
+        parse_from: body
+        parse_to: body
+        regex: '(?m)^(?P<timestamp>\d+-\d+-\d+\s+\d+:\d+:\d+[.,]\d+\+\d+:\d+) \[(?P<severity>\w+)\] <(?P<process_id>\d+\.\d+\.\d+)> (?P<message>.*)$'
+        on_error: send_quiet
+        timestamp:
+          parse_from: body.timestamp
+          layout: '%Y-%m-%d %H:%M:%S.%L%z'
+        output: rabbitmq_done
+      - type: regex_parser
+        id: rabbitmq_no_offset
+        parse_from: body
+        parse_to: body
+        regex: '(?m)^(?P<timestamp>\d+-\d+-\d+\s+\d+:\d+:\d+[.,]\d+\d+\d+) \[(?P<severity>\w+)\] <(?P<process_id>\d+\.\d+\.\d+)> (?P<message>.*)$'
+        on_error: send_quiet
+        timestamp:
+          parse_from: body.timestamp
+          layout: '%Y-%m-%d %H:%M:%S.%L'
+          location: UTC
+        output: rabbitmq_done
+      - type: move                      # an entry that matches neither format: keep its text in jsonPayload.message
+        id: rabbitmq_unparsed
+        from: body
+        to: body.message
+        output: rabbitmq_done
+      - type: noop
+        id: rabbitmq_done
+
+  # ------------------------------------------------------------- Metrics ----
+  rabbitmq:
+    endpoint: http://localhost:15672    # CHANGE ME: management plugin (https://... if it uses TLS)
+    username: otel                      # CHANGE ME: the user from step 2
+    password: ${env:RABBITMQ_PASSWORD}
+    collection_interval: 60s
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]            # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/rabbitmq_logs:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]
+        statements:
+          - delete_key(body, "timestamp") where IsString(body["timestamp"])
+          - delete_key(body, "message") where body["message"] == ""   # the Ops Agent leaves out an empty message
+          # an entry that did not parse keeps its raw text; drop the newline GBOC's multiline join leaves at the end
+          - replace_pattern(body["message"], "\\n$", "") where body["process_id"] == nil and IsString(body["message"])
+          # Severity: the Ops Agent's mapping. Other levels (e.g. "erro", "warn" from RabbitMQ 3.9+) get none.
+          - set(severity_text, "DEBUG") where body["severity"] == "debug"
+          - set(severity_text, "INFO") where body["severity"] == "info"
+          - set(severity_text, "WARNING") where body["severity"] == "warning"
+          - set(severity_text, "ERROR") where body["severity"] == "error"
+          - set(severity_text, "DEFAULT") where body["severity"] == "noti"
+      - context: log                    # every entry, parsed or not
+        statements:
+          - set(attributes["gcp.log_name"], "rabbitmq")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/rabbitmq")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  metric_start_time/rabbitmq_metrics:
+    strategy: subtract_initial_point
+  transform/rabbitmq_metrics:
+    metric_statements:
+      - context: datapoint              # queue, node and vhost names as metric labels, like the Ops Agent
+        statements:
+          - set(attributes["queue_name"], resource.attributes["rabbitmq.queue.name"]) where resource.attributes["rabbitmq.queue.name"] != nil
+          - set(attributes["node_name"], resource.attributes["rabbitmq.node.name"]) where resource.attributes["rabbitmq.node.name"] != nil
+          - set(attributes["vhost_name"], resource.attributes["rabbitmq.vhost.name"]) where resource.attributes["rabbitmq.vhost.name"] != nil
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/rabbitmq")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: rabbitmq
+    metric:
+      instrumentation_library_labels: true   # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/rabbitmq:
+      receivers: [file_log/rabbitmq]
+      processors: [memory_limiter, resource_detection, transform/rabbitmq_logs, batch]
+      exporters: [googlecloud]
+    metrics/rabbitmq:
+      receivers: [rabbitmq]
+      processors: [memory_limiter, metric_start_time/rabbitmq_metrics, transform/rabbitmq_metrics, resource_detection, batch]
+      exporters: [googlecloud]

@@ -1,5 +1,9 @@
 # Build compatibility, validation status and limitations
 
+Most of this page is about the configs in `examples/`. The configs in
+`samples/` were tested separately and behave differently in a few ways; they
+are covered in "Configs in `samples/`" at the end.
+
 Read this before telling anyone that an example "works". Support depends on the
 collector build, and the examples were validated in a narrower way than their
 presence in this repository might suggest.
@@ -205,7 +209,8 @@ Ops Agent. The following remain explicitly unverified:
 
 ## Known differences from the Ops Agent
 
-Seen in the live tests; expect them, and record them in reports.
+Seen in the live tests of the `examples/` configs; expect them, and record them
+in reports.
 
 | Area | Ops Agent | GBOC with these configs |
 | --- | --- | --- |
@@ -228,7 +233,7 @@ The examples keep the collection behaviour used in the live tests. Do not
 change it without telling the user what changes and what becomes untested.
 
 -   **Logs start at the end of each file, with no checkpoint.** Every `filelog`
-    receiver uses `start_at: end` and no `storage` extension. Whenever the
+    receiver in `examples/` uses `start_at: end` and no `storage` extension. Whenever the
     collector starts, it begins at the current end of each file.
 -   **Lines written while the collector is not running are not collected.**
     That covers the gap between stopping the Ops Agent and starting the
@@ -274,3 +279,58 @@ change it without telling the user what changes and what becomes untested.
 -   Checkpointing with `file_storage`.
 -   More than one VM, OS or application instance; load above idle.
 -   The JMX-specific cases listed in [jmx-metrics.md](jmx-metrics.md).
+
+## Configs in `samples/`
+
+The six configs under [../samples/](../samples/README.md) (Apache,
+Elasticsearch, MongoDB, MySQL, RabbitMQ and Tomcat) were written and tested
+separately from the examples above.
+
+### Build each sample needs
+
+| Sample | App receiver it needs | PR #659 build | master build |
+| --- | --- | --- | --- |
+| `apache/apache-gboc-config.yaml` | `apache` | Config validates; live test | Not run; `apache` is not in the master build's receiver list above |
+| `elasticsearch/elasticsearch-gboc-config.yaml` | `elasticsearch` | Config validates; live test | Not run; `elasticsearch` is not in that list |
+| `mongodb/mongodb-gboc-config.yaml` | `mongodb` | Config validates; live test | Not run; `mongodb` is not in that list |
+| `mysql/mysql-gboc-config.yaml` | `mysql` | Config validates; live test | Not run; `mysql` is not in that list |
+| `rabbitmq/rabbitmq-gboc-config.yaml` | `rabbitmq` | Config validates; live test | Not run; `rabbitmq` is not in that list |
+| `tomcat/tomcat-gboc-config.yaml` | none (`otlp`) | Config validates; live test of an earlier version | Not run |
+
+The samples also use the `file_storage` extension and, for Tomcat, the
+`metrics_transform` processor. Config validation was run on a workstation with
+the PR #659 binary, with a placeholder value for the password variable.
+
+### What the live tests covered
+
+Each sample was run on a test VM with the PR #659 build and compared with an
+Ops Agent baseline from the same VM: log entries seen from both agents field by
+field, and metric types by kind, value type, resource and labels. Versions,
+counts and the entries that differ are in
+[../samples/README.md](../samples/README.md). The run scripts started the
+collector through its `otelcol-google` systemd unit.
+
+For Tomcat, "an earlier version" means the live comparison used a properties
+file for the scraper settings. The environment file, loopback JMX and hardened
+unit in the sample were checked afterwards for metrics only; see
+[jmx-metrics.md](jmx-metrics.md).
+
+### How the samples differ from the examples
+
+| Area | `examples/` | `samples/` |
+| --- | --- | --- |
+| Where logs are read from | End of file, no checkpoint | Start of file, with a `file_storage` checkpoint under `/var/lib/otelcol-google`; the exporter's sending queue uses the same storage |
+| First start after the Ops Agent | Lines written before the start are not collected | The whole file is read, so entries the Ops Agent already sent are sent again unless the log is rotated or the checkpoint is prepared first |
+| Log labels | `log.file.name`; no `compute.googleapis.com/resource_name` | `compute.googleapis.com/resource_name` and `logging.googleapis.com/instrumentation_source` set as the Ops Agent does; no file-name label |
+| Metric instrumentation labels (native receivers) | The receiver's own scope name and the collector version | `agent.googleapis.com/<app>`, version `1.0`, set by a scope transform |
+| Parameters | `${env:NAME:-default}` variables | Fixed values on lines marked `CHANGE ME` |
+| Credentials | `${env:NAME}` from a root-only environment file named in a systemd drop-in | `${env:<APP>_PASSWORD}` from `/etc/otelcol-google/otelcol-google.conf` (mode 0640, group `otelcol-google`) |
+| Scraper jar (JMX) | v1.63.0, installed with a checksum check | 1.62.1-alpha from Maven Central in the Tomcat sample header, without a checksum check |
+
+### Not tested for the samples
+
+-   Any run on the master build or a released package.
+-   The Tomcat sample's files together in their packaged form.
+-   MariaDB log formats with the MySQL sample; MySQL replication metrics.
+-   Clusters, more than one VM per app, load above idle.
+-   Two or more samples merged into one config.

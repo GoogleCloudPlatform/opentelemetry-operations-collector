@@ -1,0 +1,230 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Apache Tomcat 9 / 10 -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY Tomcat telemetry, matching the Ops Agent's Tomcat receivers:
+#   Logs    -> Cloud Logging:    tomcat_system (Catalina log), tomcat_access (access log)
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/tomcat.* and workload.googleapis.com/jvm.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Metrics: GBOC has no JMX receiver (deprecated upstream in 0.157.0+). The OpenTelemetry JMX
+# Metric Scraper reads Tomcat's JMX port and sends metrics to GBOC over OTLP gRPC (receiver
+# otlp/tomcat_jmx below). With OTEL_JMX_TARGET_SOURCE=legacy it uses the same metric definitions
+# as the Ops Agent's JMX receiver.
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Let it read the Tomcat logs:
+#        Debian/Ubuntu packages (/var/log/tomcat*, group adm):  sudo usermod -a -G adm otelcol-google
+#        Tomcat from the tar.gz:  give otelcol-google read access to /opt/tomcat/logs
+#   2. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+#   3. Tomcat must expose JMX (prefer loopback or enable authentication and TLS), e.g. in CATALINA_OPTS:
+#        -Dcom.sun.management.jmxremote.port=8050 -Dcom.sun.management.jmxremote.rmi.port=8050
+#        -Dcom.sun.management.jmxremote.host=127.0.0.1 -Djava.rmi.server.hostname=127.0.0.1
+#        -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false
+#   4. Run the JMX Metric Scraper as a systemd service (JRE 11+; Tomcat's Java is fine).
+#      Companion files next to this config:
+#        sudo install -d -o root -g root -m 0755 /opt/otel /etc/otel
+#        sudo curl -sSfL -o /opt/otel/opentelemetry-jmx-scraper.jar \
+#          https://repo1.maven.org/maven2/io/opentelemetry/contrib/opentelemetry-jmx-scraper/1.62.1-alpha/opentelemetry-jmx-scraper-1.62.1-alpha.jar
+#        sudo chown root:root /opt/otel/opentelemetry-jmx-scraper.jar && sudo chmod 0644 /opt/otel/opentelemetry-jmx-scraper.jar
+#        sudo install -o root -g root -m 0600 jmx-scraper-tomcat.env /etc/otel/jmx-scraper-tomcat.env
+#        sudo install -o root -g root -m 0644 otel-jmx-scraper-tomcat.service /etc/systemd/system/
+#        sudo systemctl daemon-reload && sudo systemctl enable --now otel-jmx-scraper-tomcat.service
+
+extensions:
+  # Remembers how far each log file was read and keeps unsent data across restarts.
+  file_storage:
+    directory: /var/lib/otelcol-google/tomcat
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/tomcat_system:
+    include:                                  # CHANGE ME if your Catalina log is elsewhere
+      - /opt/tomcat/logs/catalina.out         # Tomcat from the tar.gz
+      - /var/log/tomcat*/catalina.out         # Debian / Ubuntu packages
+      - /var/log/tomcat*/catalina.*.log       # Debian / Ubuntu packages (one file per day)
+    start_at: beginning                       # safe because file_storage remembers the position
+    storage: file_storage
+    include_file_name: false                  # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true        # keep the text exactly as written (like the Ops Agent)
+    preserve_trailing_whitespaces: true
+    multiline:                                # an entry starts with a date like 01-Dec-2026 17:00:00.123;
+                                              # the lines after it (e.g. a stack trace) belong to it
+      line_start_pattern: '^\d{2}-[A-Z]{1}[a-z]{2}-\d{4}\s\d{2}:\d{2}:\d{2}.\d{3}'
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<time>\d{2}-[A-Z]{1}[a-z]{2}-\d{4}\s\d{2}:\d{2}:\d{2}.\d{3})\s(?P<level>[A-Z]+)\s\[(?P<module>[^\]]+)\]\s(?P<message>(?P<source>[\w\.]+)[\S\s]+)'
+        on_error: send_quiet                  # an entry that doesn't match keeps its text, as with the Ops Agent
+        timestamp:
+          parse_from: body.time
+          layout: '%d-%b-%Y %H:%M:%S.%L'
+          location: UTC                       # like the Ops Agent: the time has no zone and is read as UTC
+
+  file_log/tomcat_access:
+    include:                                  # CHANGE ME if your access log is elsewhere
+      - /opt/tomcat/logs/localhost_access_log*.txt
+      - /var/log/tomcat*/localhost_access_log*.txt
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: regex_parser                    # "common" / "combined" access log format (AccessLogValve)
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<http_request_remoteIp>[^ ]*) (?P<host>[^ ]*) (?P<user>[^ ]*) \[(?P<time>[^\]]*)\] "(?P<http_request_requestMethod>\S+)(?: +(?P<http_request_requestUrl>[^"]*?)(?: +(?P<http_request_protocol>\S+))?)?" (?P<http_request_status>[^ ]*) (?P<http_request_responseSize>[^ ]*)(?: "(?P<http_request_referer>[^"]*)" "(?P<http_request_userAgent>[^"]*)")?(?: "(?P<gzip_ratio>[^"]*)")?$'
+        on_error: send_quiet
+        timestamp:
+          parse_from: body.time
+          layout: '%d/%b/%Y:%H:%M:%S %z'
+
+  # ------------------------------------------------------------- Metrics ----
+  otlp/tomcat_jmx:                            # the OpenTelemetry JMX Scraper sends Tomcat's JMX metrics here
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317              # CHANGE ME together with jmx-scraper-tomcat.env
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]                  # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/tomcat_system:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]             # entries that matched the regex
+        statements:
+          - delete_key(body, "time")
+          # Severity: the Ops Agent's mapping of the Java logging levels. Other levels get none, as with the Ops Agent.
+          - set(severity_text, "DEBUG") where body["level"] == "FINEST" or body["level"] == "FINER" or body["level"] == "FINE"
+          - set(severity_text, "INFO") where body["level"] == "INFO"
+          - set(severity_text, "WARNING") where body["level"] == "WARNING"
+          - set(severity_text, "CRITICAL") where body["level"] == "SEVERE"
+      - context: log                          # every entry, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          # GBOC's multiline join keeps the newline that ends the entry; the Ops Agent doesn't
+          - replace_pattern(body["message"], "\\n$", "") where IsString(body["message"])
+          # Same log name and labels as the Ops Agent.
+          - set(attributes["gcp.log_name"], "tomcat_system")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/tomcat_system")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  transform/tomcat_access:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]             # only lines that matched the regex
+        statements:
+          # Drop fields that are not in the line (the regex leaves them empty).
+          - delete_key(body, "http_request_requestUrl") where body["http_request_requestUrl"] == ""
+          - delete_key(body, "http_request_protocol") where body["http_request_protocol"] == ""
+          - delete_key(body, "http_request_referer") where body["http_request_referer"] == ""
+          - delete_key(body, "http_request_userAgent") where body["http_request_userAgent"] == ""
+          - delete_key(body, "gzip_ratio") where body["gzip_ratio"] == ""
+          # "-" means no value: drop those fields too.
+          - delete_key(body, "host") where body["host"] == "-"
+          - delete_key(body, "user") where body["user"] == "-"
+          - delete_key(body, "gzip_ratio") where body["gzip_ratio"] == "-"
+          - delete_key(body, "http_request_referer") where body["http_request_referer"] == "-"
+          # A response without a body (e.g. HEAD, 304) is logged with size "-". Like the Ops Agent, such a
+          # line then gets no httpRequest at all (the exporter rejects "-" as a size). To keep its
+          # httpRequest (without a size) instead, uncomment the next line:
+          # - delete_key(body, "http_request_responseSize") where body["http_request_responseSize"] == "-"
+          # Build Cloud Logging's httpRequest field.
+          - set(attributes["gcp.http_request"]["remoteIp"], body["http_request_remoteIp"]) where body["http_request_remoteIp"] != nil
+          - set(attributes["gcp.http_request"]["requestMethod"], body["http_request_requestMethod"]) where body["http_request_requestMethod"] != nil
+          - set(attributes["gcp.http_request"]["requestUrl"], body["http_request_requestUrl"]) where body["http_request_requestUrl"] != nil
+          - set(attributes["gcp.http_request"]["protocol"], body["http_request_protocol"]) where body["http_request_protocol"] != nil
+          - set(attributes["gcp.http_request"]["status"], Int(body["http_request_status"])) where Int(body["http_request_status"]) != nil
+          - set(attributes["gcp.http_request"]["responseSize"], body["http_request_responseSize"]) where body["http_request_responseSize"] != nil
+          - set(attributes["gcp.http_request"]["referer"], body["http_request_referer"]) where body["http_request_referer"] != nil
+          - set(attributes["gcp.http_request"]["userAgent"], body["http_request_userAgent"]) where body["http_request_userAgent"] != nil
+          - delete_matching_keys(body, "^http_request_")
+          - delete_key(body, "time")
+      - context: log                          # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          # Same log name and labels as the Ops Agent.
+          - set(attributes["gcp.log_name"], "tomcat_access")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/tomcat_access")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  metrics_transform/tomcat_metrics:
+    transforms:
+      # The scraper reports tomcat.sessions per web app ("context" label) as an integer. The Ops
+      # Agent reports one value without labels, as a double: add up the web apps and convert.
+      - include: tomcat.sessions
+        action: update
+        operations:
+          - action: aggregate_labels
+            label_set: []
+            aggregation_type: sum
+          - action: toggle_scalar_data_type
+  metric_start_time/tomcat_metrics:
+    strategy: subtract_initial_point
+  transform/tomcat_metrics:
+    metric_statements:
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/tomcat")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: tomcat_system         # each entry sets its own name above
+    metric:
+      instrumentation_library_labels: true    # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage                   # keeps unsent data across restarts
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/tomcat_system:
+      receivers: [file_log/tomcat_system]
+      processors: [memory_limiter, resource_detection, transform/tomcat_system, batch]
+      exporters: [googlecloud]
+    logs/tomcat_access:
+      receivers: [file_log/tomcat_access]
+      processors: [memory_limiter, resource_detection, transform/tomcat_access, batch]
+      exporters: [googlecloud]
+    metrics/tomcat:
+      receivers: [otlp/tomcat_jmx]
+      processors: [memory_limiter, metrics_transform/tomcat_metrics, metric_start_time/tomcat_metrics, transform/tomcat_metrics, resource_detection, batch]
+      exporters: [googlecloud]

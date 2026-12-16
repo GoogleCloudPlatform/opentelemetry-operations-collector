@@ -6,8 +6,9 @@ description: >-
   in the same shape as the Ops Agent, and validates the result against an Ops
   Agent baseline. Use when asked to migrate, reproduce or compare Ops Agent
   third-party app telemetry with GBOC, for example nginx, postgresql, redis,
-  couchdb, memcached, cassandra or another JMX application. Don't use for log
-  formats the Ops Agent has no parser for, or for Kubernetes deployments.
+  couchdb, memcached, apache, mysql, mongodb, elasticsearch, rabbitmq,
+  cassandra, tomcat or another JMX application. Don't use for log formats the
+  Ops Agent has no parser for, or for Kubernetes deployments.
 ---
 
 # GBOC third-party app telemetry (Ops Agent parity)
@@ -40,11 +41,12 @@ and then checks the result against an Ops Agent baseline:
 4.  **Keep credentials out of configs, chat and commits.** Configs read them
     with `${env:NAME}` from a root-only environment file. Never print or commit
     that file, raw log entries, or project and instance identifiers.
-5.  **Don't change collection behaviour silently.** The examples read logs from
-    the end of the file and keep no checkpoint, because that is what was
-    tested. If the user needs something else (checkpoints, a different
-    interval, extra paths), say what changes and what is untested, and let them
-    decide.
+5.  **Don't change collection behaviour silently.** The configs in `examples/`
+    read logs from the end of the file and keep no checkpoint; the configs in
+    `samples/` read from the start and keep a checkpoint with `file_storage`.
+    Each is what was tested for those apps. If the user needs something else
+    (a different checkpoint setting, a different interval, extra paths), say
+    what changes and what is untested, and let them decide.
 6.  **Report what was observed.** Keep observations apart from assumptions, and
     leave untested cases marked untested.
 
@@ -79,7 +81,9 @@ claim support. JMX apps do not need a receiver; see step 4.
 
 ### 3. Build the logs pipeline
 
-Start from an example in [examples/](examples/) if the app has one. Otherwise:
+Start from an example in [examples/](examples/) or a sample in
+[samples/](samples/README.md) if the app has one, and change only its
+parameters or the lines marked `CHANGE ME`. Otherwise:
 
 1.  Find the app and its receiver types in
     [ops-agent-references.md](references/ops-agent-references.md). If the app
@@ -93,6 +97,10 @@ Start from an example in [examples/](examples/) if the app has one. Otherwise:
     regex flavour, timestamp, type casts, severity, `httpRequest`, log name,
     multiline handling. Do not copy the goldens verbatim: they use OTTL
     functions that GBOC does not have.
+4.  To match the Ops Agent's labels, empty fields, unparsed lines and
+    whitespace as well, apply
+    [parity-rules.md](references/parity-rules.md). The configs in `samples/`
+    follow those rules.
 
 ### 4. Build the metrics pipeline
 
@@ -100,8 +108,8 @@ Start from an example in [examples/](examples/) if the app has one. Otherwise:
     default) and endpoint. Compare its default metric set with the Ops Agent's
     list for the app, and disable any metric the Ops Agent does not report
     (as [memcached.yaml](examples/memcached.yaml) does).
--   **JMX apps** (Cassandra and others the Ops Agent collects over JMX): follow
-    [jmx-metrics.md](references/jmx-metrics.md).
+-   **JMX apps** (Cassandra, Tomcat and others the Ops Agent collects over
+    JMX): follow [jmx-metrics.md](references/jmx-metrics.md).
 
 ### 5. Parameterise and validate the config
 
@@ -145,10 +153,12 @@ for changing values.
 | --- | --- |
 | [references/ops-agent-references.md](references/ops-agent-references.md) | Where each app's Ops Agent parser lives, and how to fetch it. |
 | [references/ops-agent-to-gboc-mapping.md](references/ops-agent-to-gboc-mapping.md) | Rules for translating an Ops Agent parser into GBOC components, with a worked Nginx example. |
+| [references/parity-rules.md](references/parity-rules.md) | What a config needs beyond the mapping so that log entries and metrics match the Ops Agent's: labels, empty fields, unparsed lines, whitespace, multiline, metric scope. |
 | [references/jmx-metrics.md](references/jmx-metrics.md) | JMX Metric Scraper → OTLP → GBOC: pinned install, setup, security, observed behaviour. |
 | [references/deploy-and-validate.md](references/deploy-and-validate.md) | Prerequisites, staging, controlled cutover, what to compare, restoration, and the query commands. |
 | [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each example needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
 | [examples/](examples/) | Configs for Nginx, PostgreSQL, Redis, CouchDB, Memcached and Cassandra, a JMX scraper unit and environment file, and an environment-file template. |
+| [samples/](samples/README.md) | One folder per app, with configs for Apache, Elasticsearch, MongoDB, MySQL, RabbitMQ and Tomcat (with its JMX scraper unit and environment file), and the comparison results for each. |
 
 ## Key gotchas
 
@@ -160,9 +170,12 @@ for changing values.
 -   **`httpRequest`:** build the `attributes["gcp.http_request"]` map. Cast
     `status` to an integer; keep `responseSize` a string.
 -   **Placeholder values:** apache/nginx-style parsers omit fields equal to `-`.
--   **Labels differ:** GBOC entries carry `log.file.name`, and lack the Ops
-    Agent's `compute.googleapis.com/resource_name`. Native receivers report
-    their own `instrumentation_source` and version.
+-   **Labels differ:** entries from the `examples/` configs carry
+    `log.file.name`, and lack the Ops Agent's
+    `compute.googleapis.com/resource_name`; their native receivers report
+    their own `instrumentation_source` and version. The `samples/` configs set
+    the Ops Agent's labels and scope instead; see
+    [parity-rules.md](references/parity-rules.md).
 -   **Operator availability:** an operator or receiver may be missing from a
     given build. `otelcol-google validate` names the unknown component.
 -   **Cumulative metrics restart at cutover:** start times reset when the
@@ -177,3 +190,7 @@ has had a live ingestion test since they were parameterised (only config
 validation, workstation sample checks, and a local file-exporter
 receiver-output check of the Redis and PostgreSQL metric blocks). Details are
 in [compatibility-and-limitations.md](references/compatibility-and-limitations.md).
+
+The configs in `samples/` were each compared with an Ops Agent baseline on a
+test VM; the results and their limits are in
+[samples/README.md](samples/README.md).

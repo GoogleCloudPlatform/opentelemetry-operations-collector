@@ -1,0 +1,293 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Elasticsearch 7.9+ / 8.x / 9.x -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY Elasticsearch telemetry, matching the Ops Agent's Elasticsearch receivers
+# (logging: elasticsearch_json + elasticsearch_gc, metrics: elasticsearch):
+#   Logs    -> Cloud Logging:    elasticsearch_json, elasticsearch_gc
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/elasticsearch.*  and  workload.googleapis.com/jvm.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Let it read the
+#      Elasticsearch logs and the HTTP CA certificate (both belong to the elasticsearch group):
+#        sudo usermod -a -G elasticsearch otelcol-google
+#   2. Elasticsearch 8+ has security on by default. Put the password of a user that may read the
+#      cluster and node stats (the "monitor" cluster privilege, or the built-in "elastic" user) in
+#      /etc/otelcol-google/otelcol-google.conf as  ELASTICSEARCH_PASSWORD=<password>
+#      Elasticsearch 7.x without security: use endpoint http://localhost:9200 and delete
+#      username, password and tls below.
+#   3. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol-google/elasticsearch
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/elasticsearch_json:          # JSON logs: ES 7.x JSON layout and ES 8+/9 ECS layout
+    include:                            # CHANGE ME if path.logs is not /var/log/elasticsearch
+      - /var/log/elasticsearch/*_server.json
+      - /var/log/elasticsearch/*_deprecation.json
+      - /var/log/elasticsearch/*_index_search_slowlog.json
+      - /var/log/elasticsearch/*_index_indexing_slowlog.json
+      - /var/log/elasticsearch/*_audit.json
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false            # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true  # keep lines exactly as written (like the Ops Agent)
+    preserve_trailing_whitespaces: true
+    multiline:                          # ES 7.x writes a stack trace as more lines of the same JSON object
+      line_start_pattern: '^\{'
+    operators:
+      - type: router
+        routes:
+          - output: elasticsearch_json_parser
+            expr: 'body matches "^\\s*\\{"'
+        default: elasticsearch_json_unparsed
+      - type: json_parser
+        id: elasticsearch_json_parser
+        parse_from: body
+        parse_to: body
+        on_error: send_quiet
+        output: elasticsearch_json_unparsed
+      - type: move                      # a line that is not JSON: keep its text in jsonPayload.message
+        id: elasticsearch_json_unparsed
+        if: 'type(body) == "string"'
+        from: body
+        to: body.message
+
+  file_log/elasticsearch_gc:            # JVM garbage collection log
+    include:
+      - /var/log/elasticsearch/gc.log   # CHANGE ME if -Xlog:gc in jvm.options writes elsewhere
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: regex_parser              # same regex as the Ops Agent
+        parse_from: body
+        parse_to: body
+        regex: '\[(?P<time>\d+-\d+-\d+T\d+:\d+:\d+.\d+\+\d+)\]\[\d+\]\[(?P<type>[A-z,]+)\s*\]\s*(?:GC\((?P<gc_run>\d+)\))?\s*(?P<message>.*)'
+        on_error: send_quiet
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+      - type: move                      # a line that does not match: keep its text in jsonPayload.message
+        if: 'type(body) == "string"'
+        from: body
+        to: body.message
+
+  # ------------------------------------------------------------- Metrics ----
+  elasticsearch:
+    endpoint: https://localhost:9200    # CHANGE ME (ES 7.x without security: http://localhost:9200)
+    username: elastic                   # CHANGE ME: a user with the "monitor" cluster privilege
+    password: ${env:ELASTICSEARCH_PASSWORD}
+    tls:
+      ca_file: /etc/elasticsearch/certs/http_ca.crt   # CHANGE ME: CA of the ES HTTP certificate
+    nodes: [_local]                     # this node only, like the Ops Agent
+    skip_cluster_metrics: false
+    collection_interval: 60s
+    metrics:                            # the Ops Agent turns the per-index metrics off
+      elasticsearch.index.cache.evictions: {enabled: false}
+      elasticsearch.index.cache.memory.usage: {enabled: false}
+      elasticsearch.index.cache.size: {enabled: false}
+      elasticsearch.index.documents: {enabled: false}
+      elasticsearch.index.operations.completed: {enabled: false}
+      elasticsearch.index.operations.merge.docs_count: {enabled: false}
+      elasticsearch.index.operations.merge.size: {enabled: false}
+      elasticsearch.index.operations.time: {enabled: false}
+      elasticsearch.index.segments.count: {enabled: false}
+      elasticsearch.index.segments.memory: {enabled: false}
+      elasticsearch.index.segments.size: {enabled: false}
+      elasticsearch.index.shards.size: {enabled: false}
+      elasticsearch.index.translog.operations: {enabled: false}
+      elasticsearch.index.translog.size: {enabled: false}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]            # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/elasticsearch_json:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]
+        statements:
+          # Event time: "timestamp" (ES 7.x, 2024-06-10T12:34:56,789Z) or "@timestamp" (ECS, 2025-09-19T02:20:17.920Z).
+          # Like the Ops Agent, the field is always removed; a value that is not a valid time leaves the time unset.
+          - set(time, Time(body["timestamp"], "%Y-%m-%dT%H:%M:%S,%L%z")) where IsString(body["timestamp"])
+          - delete_key(body, "timestamp") where IsString(body["timestamp"])
+          - set(time, Time(body["@timestamp"], "%Y-%m-%dT%H:%M:%S.%L%z")) where IsString(body["@timestamp"])
+          - delete_key(body, "@timestamp") where IsString(body["@timestamp"])
+          # Severity from "log.level" (ECS) or "level" (ES 7.x), same mapping as the Ops Agent;
+          # other values (e.g. UNKNOWN) get no severity, also like the Ops Agent
+          - set(cache["level"], body["log.level"]) where IsString(body["log.level"])
+          - set(cache["level"], body["level"]) where IsString(body["level"])
+          - set(severity_text, "DEBUG") where cache["level"] == "TRACE" or cache["level"] == "DEBUG"
+          - set(severity_text, "INFO") where cache["level"] == "INFO"
+          - set(severity_text, "WARNING") where cache["level"] == "WARN" or cache["level"] == "DEPRECATION"
+          - set(severity_text, "ERROR") where cache["level"] == "ERROR" or cache["level"] == "CRITICAL"
+          - set(severity_text, "FATAL") where cache["level"] == "FATAL"
+          # Dotted keys -> nested objects, for the same prefixes and in the same order as the Ops Agent
+          # ("node.name" -> node.name, "log.level" -> log.level, ...); other dotted keys stay as they are.
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^user\\.run_by\\.")
+          - replace_all_patterns(cache["n"], "key", "^user\\.run_by\\.", "")
+          - delete_matching_keys(body, "^user\\.run_by\\.")
+          - set(body["user.run_by"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^user\\.run_as\\.")
+          - replace_all_patterns(cache["n"], "key", "^user\\.run_as\\.", "")
+          - delete_matching_keys(body, "^user\\.run_as\\.")
+          - set(body["user.run_as"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^authentication\\.token\\.")
+          - replace_all_patterns(cache["n"], "key", "^authentication\\.token\\.", "")
+          - delete_matching_keys(body, "^authentication\\.token\\.")
+          - set(body["authentication.token"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^node\\.")
+          - replace_all_patterns(cache["n"], "key", "^node\\.", "")
+          - delete_matching_keys(body, "^node\\.")
+          - set(body["node"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^event\\.")
+          - replace_all_patterns(cache["n"], "key", "^event\\.", "")
+          - delete_matching_keys(body, "^event\\.")
+          - set(body["event"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^authentication\\.")
+          - replace_all_patterns(cache["n"], "key", "^authentication\\.", "")
+          - delete_matching_keys(body, "^authentication\\.")
+          - set(body["authentication"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^user\\.")
+          - replace_all_patterns(cache["n"], "key", "^user\\.", "")
+          - delete_matching_keys(body, "^user\\.")
+          - set(body["user"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^origin\\.")
+          - replace_all_patterns(cache["n"], "key", "^origin\\.", "")
+          - delete_matching_keys(body, "^origin\\.")
+          - set(body["origin"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^request\\.")
+          - replace_all_patterns(cache["n"], "key", "^request\\.", "")
+          - delete_matching_keys(body, "^request\\.")
+          - set(body["request"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^url\\.")
+          - replace_all_patterns(cache["n"], "key", "^url\\.", "")
+          - delete_matching_keys(body, "^url\\.")
+          - set(body["url"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^host\\.")
+          - replace_all_patterns(cache["n"], "key", "^host\\.", "")
+          - delete_matching_keys(body, "^host\\.")
+          - set(body["host"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^apikey\\.")
+          - replace_all_patterns(cache["n"], "key", "^apikey\\.", "")
+          - delete_matching_keys(body, "^apikey\\.")
+          - set(body["apikey"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^cluster\\.")
+          - replace_all_patterns(cache["n"], "key", "^cluster\\.", "")
+          - delete_matching_keys(body, "^cluster\\.")
+          - set(body["cluster"], cache["n"]) where Len(cache["n"]) > 0
+          - set(cache["n"], body)
+          - keep_matching_keys(cache["n"], "^log\\.")
+          - replace_all_patterns(cache["n"], "key", "^log\\.", "")
+          - delete_matching_keys(body, "^log\\.")
+          - set(body["log"], cache["n"]) where Len(cache["n"]) > 0
+      - context: log                    # every line, parsed or not
+        statements:
+          - set(attributes["gcp.log_name"], "elasticsearch_json")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/elasticsearch_json")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  transform/elasticsearch_gc:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]
+        statements:
+          - delete_key(body, "time") where time_unix_nano > 0
+          - delete_key(body, "gc_run") where body["gc_run"] == ""
+          - set(body["gc_run"], Int(body["gc_run"])) where IsString(body["gc_run"])
+      - context: log
+        statements:
+          - set(attributes["gcp.log_name"], "elasticsearch_gc")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/elasticsearch_gc")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  metric_start_time/elasticsearch_metrics:
+    strategy: subtract_initial_point
+  filter/elasticsearch_metrics:         # same filter as the Ops Agent
+    metrics:
+      metric:
+        - name == "jvm.memory.heap.used" and resource.attributes["elasticsearch.node.name"] == nil
+  transform/elasticsearch_metrics:
+    metric_statements:
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/elasticsearch")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: elasticsearch_json
+    metric:
+      instrumentation_library_labels: true   # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/elasticsearch_json:
+      receivers: [file_log/elasticsearch_json]
+      processors: [memory_limiter, resource_detection, transform/elasticsearch_json, batch]
+      exporters: [googlecloud]
+    logs/elasticsearch_gc:
+      receivers: [file_log/elasticsearch_gc]
+      processors: [memory_limiter, resource_detection, transform/elasticsearch_gc, batch]
+      exporters: [googlecloud]
+    metrics/elasticsearch:
+      receivers: [elasticsearch]
+      processors: [memory_limiter, metric_start_time/elasticsearch_metrics, filter/elasticsearch_metrics, transform/elasticsearch_metrics, resource_detection, batch]
+      exporters: [googlecloud]

@@ -1,0 +1,301 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# MySQL 8.0+ -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY MySQL telemetry, matching the Ops Agent's MySQL receivers:
+#   Logs    -> Cloud Logging:    mysql_error, mysql_general, mysql_slow
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/mysql.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+# (MariaDB writes different log formats and is not covered by this sample.)
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Let it read the logs:
+#        sudo usermod -a -G adm,mysql otelcol-google
+#      (adm: the /var/log/mysql folder and error.log; mysql: general/slow logs, which MySQL creates as group mysql)
+#      Keep the general and slow logs in /var/log/mysql (not in /var/lib/mysql, which only
+#      the mysql user can read). In /etc/mysql/mysql.conf.d/mysqld.cnf:
+#        general_log = 1
+#        general_log_file = /var/log/mysql/general.log
+#        slow_query_log = 1
+#        slow_query_log_file = /var/log/mysql/slow.log
+#   2. Create a MySQL user for the metrics (the Ops Agent's default "root" login only works as root):
+#        CREATE USER 'otel'@'localhost' IDENTIFIED BY '<password>';
+#        GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'otel'@'localhost';
+#      and put the password in /etc/otelcol-google/otelcol-google.conf as  MYSQL_PASSWORD=<password>
+#   3. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol-google
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/mysql_error:
+    include:                          # CHANGE ME if your error log is elsewhere
+      - /var/log/mysql/error.log      # Debian / Ubuntu
+      - /var/log/mysqld.log           # RHEL / CentOS
+      - /var/log/mysql/mysqld.log     # SLES
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true    # the Ops Agent keeps spaces at the start/end of lines
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: regex_parser            # MySQL 5.7+ error log format
+        parse_from: body
+        parse_to: body
+        on_error: send_quiet          # lines in other formats are sent as plain text
+        regex: '^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+(?:Z|[+-]\d{2}:?\d{2})?)\s+(?P<tid>\d+)\s+\[(?P<level>[^\]]+)](?:\s+\[(?P<errorCode>[^\]]+)])?(?:\s+\[(?P<subsystem>[^\]]+)])?\s+(?P<message>.*)$'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+
+  file_log/mysql_general:
+    include:
+      - /var/log/mysql/general.log    # CHANGE ME: your general_log_file
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true    # keep the tabs/spaces at the start of lines
+    multiline:                        # a query can span several lines
+      line_start_pattern: '^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+(?:Z|[+-]\d{2}:?\d{2})?|\d{6}\s+\d{1,2}:\d{2}:\d{2}|\t\t|/\S+, Version: )'   # last part: header MySQL writes at startup
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        on_error: send_quiet
+        regex: '^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+(?:Z|[+-]\d{2}:?\d{2})?)\s+(?P<tid>\d+)\s+(?P<command>\w+)(\s+(?P<message>[\s|\S]*))?'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+
+  file_log/mysql_slow:
+    include:
+      - /var/log/mysql/slow.log       # CHANGE ME: your slow_query_log_file
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true    # keep the tabs/spaces at the start of lines
+    multiline:                        # each slow query entry starts with "# Time:"
+      line_start_pattern: '^(# Time: |/\S+, Version: |Tcp port: |Time\s+Id\s+Command)'   # also the startup header lines
+    operators:
+      - type: regex_parser
+        parse_from: body
+        parse_to: body
+        on_error: send_quiet
+        regex: '^(?:# Time: (?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+(?:Z|[+-]\d{2}:?\d{2})?)\s)?# User@Host:\s+(?P<user>[^\[]*)\[(?P<database>[^\]]*)\]\s+@\s+((?P<host>[^\s]+)\s)?\[(?:(?P<ipAddress>[\w\d\.:]+)?)\]\s+Id:\s+(?P<tid>\d+)\s+#\s+Query_time:\s+(?P<queryTime>[\d\.]+)\s+Lock_time:\s+(?P<lockTime>[\d\.]+)\s+Rows_sent:\s+(?P<rowsSent>\d+)\s+Rows_examined:\s(?P<rowsExamined>\d+)(?:\s+Thread_id:\s+\d+)?(?:\s+Errno:\s(?P<errorNumber>\d+))?(?:\s+Killed:\s(?P<killed>\d+))?(?:\s+Bytes_received:\s(?P<bytesReceived>\d+))?(?:\s+Bytes_sent:\s(?P<bytesSent>\d+))?(?:\s+Read_first:\s(?P<readFirst>\d+))?(?:\s+Read_last:\s(?P<readLast>\d+))?(?:\s+Read_key:\s(?P<readKey>\d+))?(?:\s+Read_next:\s(?P<readNext>\d+))?(?:\s+Read_prev:\s(?P<readPrev>\d+))?(?:\s+Read_rnd:\s(?P<readRnd>\d+))?(?:\s+Read_rnd_next:\s(?P<readRndNext>\d+))?(?:\s+Sort_merge_passes:\s(?P<sortMergePasses>\d+))?(?:\s+Sort_range_count:\s(?P<sortRangeCount>\d+))?(?:\s+Sort_rows:\s(?P<sortRows>\d+))?(?:\s+Sort_scan_count:\s(?P<sortScanCount>\d+))?(?:\s+Created_tmp_disk_tables:\s(?P<createdTmpDiskTables>\d+))?(?:\s+Created_tmp_tables:\s(?P<createdTmpTables>\d+))?(?:\s+Start:\s(?P<startTime>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+Z))?(?:\s+End:\s(?P<endTime>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d+Z))?\s+(?P<message>[\s\S]+)'
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+
+  # ------------------------------------------------------------- Metrics ----
+  mysql:
+    endpoint: /var/run/mysqld/mysqld.sock   # CHANGE ME (or "localhost:3306" with transport: tcp)
+    transport: unix
+    username: otel                          # CHANGE ME
+    password: ${env:MYSQL_PASSWORD}
+    collection_interval: 60s
+    metrics:                                # same metric selection as the Ops Agent
+      mysql.commands: {enabled: true}
+      mysql.replica.sql_delay: {enabled: true}
+      mysql.replica.time_behind_source: {enabled: true}
+      mysql.index.io.wait.count: {enabled: false}
+      mysql.index.io.wait.time: {enabled: false}
+      mysql.mysqlx_connections: {enabled: false}
+      mysql.opened_resources: {enabled: false}
+      mysql.prepared_statements: {enabled: false}
+      mysql.table.io.wait.count: {enabled: false}
+      mysql.table.io.wait.time: {enabled: false}
+      mysql.tmp_resources: {enabled: false}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]       # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/mysql_error:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]       # only lines that matched the regex
+        statements:
+          - delete_key(body, "errorCode") where body["errorCode"] == ""
+          - delete_key(body, "subsystem") where body["subsystem"] == ""
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil
+          - delete_key(body, "time")
+          # Map MySQL levels to Cloud Logging severity (same mapping as the Ops Agent).
+          - set(severity_text, "ERROR") where body["level"] == "ERROR" or body["level"] == "Error"
+          - set(severity_text, "WARNING") where body["level"] == "WARNING" or body["level"] == "Warning"
+          - set(severity_text, "INFO") where body["level"] == "SYSTEM" or body["level"] == "System"
+          - set(severity_text, "NOTICE") where body["level"] == "NOTE" or body["level"] == "Note"
+      - context: log                   # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          - set(attributes["gcp.log_name"], "mysql_error")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/mysql_error")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  transform/mysql_general:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]       # only lines that matched the regex
+        statements:
+          - delete_key(body, "message") where body["message"] == ""
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil
+          - delete_key(body, "time")
+      - context: log                   # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          - set(attributes["gcp.log_name"], "mysql_general")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/mysql_general")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  transform/mysql_slow:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]       # only lines that matched the regex
+        statements:
+          # Drop the optional fields that are not in this entry (the regex leaves them empty).
+          - delete_key(body, "host") where body["host"] == ""
+          - delete_key(body, "ipAddress") where body["ipAddress"] == ""
+          - delete_key(body, "errorNumber") where body["errorNumber"] == ""
+          - delete_key(body, "killed") where body["killed"] == ""
+          - delete_key(body, "bytesReceived") where body["bytesReceived"] == ""
+          - delete_key(body, "bytesSent") where body["bytesSent"] == ""
+          - delete_key(body, "readFirst") where body["readFirst"] == ""
+          - delete_key(body, "readLast") where body["readLast"] == ""
+          - delete_key(body, "readKey") where body["readKey"] == ""
+          - delete_key(body, "readNext") where body["readNext"] == ""
+          - delete_key(body, "readPrev") where body["readPrev"] == ""
+          - delete_key(body, "readRnd") where body["readRnd"] == ""
+          - delete_key(body, "readRndNext") where body["readRndNext"] == ""
+          - delete_key(body, "sortMergePasses") where body["sortMergePasses"] == ""
+          - delete_key(body, "sortRangeCount") where body["sortRangeCount"] == ""
+          - delete_key(body, "sortRows") where body["sortRows"] == ""
+          - delete_key(body, "sortScanCount") where body["sortScanCount"] == ""
+          - delete_key(body, "createdTmpDiskTables") where body["createdTmpDiskTables"] == ""
+          - delete_key(body, "createdTmpTables") where body["createdTmpTables"] == ""
+          - delete_key(body, "startTime") where body["startTime"] == ""
+          - delete_key(body, "endTime") where body["endTime"] == ""
+          # Numbers, as the Ops Agent sends them.
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil
+          - set(body["queryTime"], Double(body["queryTime"])) where body["queryTime"] != nil
+          - set(body["lockTime"], Double(body["lockTime"])) where body["lockTime"] != nil
+          - set(body["rowsSent"], Int(body["rowsSent"])) where body["rowsSent"] != nil
+          - set(body["rowsExamined"], Int(body["rowsExamined"])) where body["rowsExamined"] != nil
+          - set(body["errorNumber"], Int(body["errorNumber"])) where body["errorNumber"] != nil
+          - set(body["killed"], Int(body["killed"])) where body["killed"] != nil
+          - set(body["bytesReceived"], Int(body["bytesReceived"])) where body["bytesReceived"] != nil
+          - set(body["bytesSent"], Int(body["bytesSent"])) where body["bytesSent"] != nil
+          - set(body["readFirst"], Int(body["readFirst"])) where body["readFirst"] != nil
+          - set(body["readLast"], Int(body["readLast"])) where body["readLast"] != nil
+          - set(body["readKey"], Int(body["readKey"])) where body["readKey"] != nil
+          - set(body["readNext"], Int(body["readNext"])) where body["readNext"] != nil
+          - set(body["readPrev"], Int(body["readPrev"])) where body["readPrev"] != nil
+          - set(body["readRnd"], Int(body["readRnd"])) where body["readRnd"] != nil
+          - set(body["readRndNext"], Int(body["readRndNext"])) where body["readRndNext"] != nil
+          - set(body["sortMergePasses"], Int(body["sortMergePasses"])) where body["sortMergePasses"] != nil
+          - set(body["sortRangeCount"], Int(body["sortRangeCount"])) where body["sortRangeCount"] != nil
+          - set(body["sortRows"], Int(body["sortRows"])) where body["sortRows"] != nil
+          - set(body["sortScanCount"], Int(body["sortScanCount"])) where body["sortScanCount"] != nil
+          - set(body["createdTmpDiskTables"], Int(body["createdTmpDiskTables"])) where body["createdTmpDiskTables"] != nil
+          - set(body["createdTmpTables"], Int(body["createdTmpTables"])) where body["createdTmpTables"] != nil
+          - delete_key(body, "time")
+      - context: log                   # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          - set(attributes["gcp.log_name"], "mysql_slow")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/mysql_slow")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  metric_start_time/mysql_metrics:
+    strategy: subtract_initial_point
+  metrics_transform/mysql_metrics:      # same renames as the Ops Agent (keeps old metric names)
+    transforms:
+      - include: '^mysql\.buffer_pool\.(.*)$$'
+        match_type: regexp
+        action: update
+        new_name: 'mysql.buffer_pool_$${1}'
+      - include: mysql.buffer_pool_pages
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: mysql.threads
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: mysql.buffer_pool_usage
+        action: update
+        new_name: mysql.buffer_pool_size
+        operations:
+          - action: update_label
+            label: status
+            new_label: kind
+          - action: toggle_scalar_data_type
+  transform/mysql_metrics:
+    metric_statements:
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/mysql")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: mysql
+    metric:
+      instrumentation_library_labels: true
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/mysql_error:
+      receivers: [file_log/mysql_error]
+      processors: [memory_limiter, resource_detection, transform/mysql_error, batch]
+      exporters: [googlecloud]
+    logs/mysql_general:
+      receivers: [file_log/mysql_general]
+      processors: [memory_limiter, resource_detection, transform/mysql_general, batch]
+      exporters: [googlecloud]
+    logs/mysql_slow:
+      receivers: [file_log/mysql_slow]
+      processors: [memory_limiter, resource_detection, transform/mysql_slow, batch]
+      exporters: [googlecloud]
+    metrics/mysql:
+      receivers: [mysql]
+      processors: [memory_limiter, metric_start_time/mysql_metrics, metrics_transform/mysql_metrics, transform/mysql_metrics, resource_detection, batch]
+      exporters: [googlecloud]

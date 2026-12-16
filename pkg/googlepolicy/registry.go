@@ -73,12 +73,24 @@ const defaultMaxPreviousPolicySets = 10
 
 var maxPreviousPolicySets = defaultMaxPreviousPolicySets
 
+// CanonicalPipelineName is the name suffix of the shared workload pipelines
+// synthesized by googlecontrolplaneprovider (for example,
+// "logs/googlecontrolplane").
+const CanonicalPipelineName = "googlecontrolplane"
+
+// CanonicalPipelineID returns the canonical managed pipeline ID for signal
+// in "<signal>/googlecontrolplane" form.
+func CanonicalPipelineID(signal Signal) string {
+	return string(signal) + "/" + CanonicalPipelineName
+}
+
 var (
 	policySetMu        sync.RWMutex
 	activePolicySet    *PolicySet
 	previousPolicySets = []*PolicySet{}
 	watcherChannels    = []chan struct{}{}
 	activeProviders    atomic.Int32
+	activeProcessors   = map[string]int{}
 )
 
 // WatcherChannel is a receive-only channel that receives a signal when activePolicySet changes.
@@ -266,6 +278,43 @@ func UnregisterProvider() {
 // this process.
 func IsControlPlaneActive() bool {
 	return activeProviders.Load() > 0
+}
+
+// RegisterProcessor marks a googlepolicy processor instance as running in
+// pipelineID (for example, "logs/googlecontrolplane"). Empty IDs are ignored.
+func RegisterProcessor(pipelineID string) {
+	if pipelineID == "" {
+		return
+	}
+	policySetMu.Lock()
+	defer policySetMu.Unlock()
+	activeProcessors[pipelineID]++
+}
+
+// UnregisterProcessor unmarks a previously registered googlepolicy processor
+// instance in pipelineID. Empty IDs are ignored.
+func UnregisterProcessor(pipelineID string) {
+	if pipelineID == "" {
+		return
+	}
+	policySetMu.Lock()
+	defer policySetMu.Unlock()
+	if activeProcessors[pipelineID] <= 1 {
+		delete(activeProcessors, pipelineID)
+		return
+	}
+	activeProcessors[pipelineID]--
+}
+
+// HasActiveProcessor reports whether at least one googlepolicy processor
+// instance is currently running in pipelineID.
+func HasActiveProcessor(pipelineID string) bool {
+	if pipelineID == "" {
+		return false
+	}
+	policySetMu.RLock()
+	defer policySetMu.RUnlock()
+	return activeProcessors[pipelineID] > 0
 }
 
 // ActivePolicySet returns a copy of the currently active policy set, or nil if none is set.

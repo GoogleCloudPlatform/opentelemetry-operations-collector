@@ -631,9 +631,9 @@ func (p *provider) evaluatePolicySet(ctx context.Context, collectorID string, fl
 	}
 
 	// Synthesize canonical shared workload pipelines
-	canonicalLogsPipelineID := pipeline.NewIDWithName(pipeline.SignalLogs, "googlecontrolplane")
-	canonicalMetricsPipelineID := pipeline.NewIDWithName(pipeline.SignalMetrics, "googlecontrolplane")
-	canonicalTracesPipelineID := pipeline.NewIDWithName(pipeline.SignalTraces, "googlecontrolplane")
+	canonicalLogsPipelineID := pipeline.NewIDWithName(pipeline.SignalLogs, googlepolicy.CanonicalPipelineName)
+	canonicalMetricsPipelineID := pipeline.NewIDWithName(pipeline.SignalMetrics, googlepolicy.CanonicalPipelineName)
+	canonicalTracesPipelineID := pipeline.NewIDWithName(pipeline.SignalTraces, googlepolicy.CanonicalPipelineName)
 
 	canonicalLogProcessors := append([]component.ID{rdID, transformID, googlePolicyID}, destPolicy.PreProcessLogIDs()...)
 	canonicalMetricProcessors := append([]component.ID{rdID, transformID, googlePolicyID}, destPolicy.PreProcessMetricIDs()...)

@@ -19,6 +19,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
 )
 
 // splitSharedStorageProcessors works around an upstream limitation: a
@@ -53,7 +55,7 @@ func splitSharedStorageProcessors(conf map[string]any) {
 
 	for _, pipelineID := range slices.Sorted(maps.Keys(pipelines)) {
 		_, name, _ := strings.Cut(pipelineID, "/")
-		if name == canonicalPipelineName {
+		if name == googlepolicy.CanonicalPipelineName {
 			continue
 		}
 		list := pipelineProcessorList(pipelines[pipelineID])
@@ -72,10 +74,6 @@ func splitSharedStorageProcessors(conf map[string]any) {
 		}
 	}
 }
-
-// canonicalPipelineName is the name of the canonical workload pipelines
-// (logs/googlecontrolplane, metrics/googlecontrolplane, ...).
-const canonicalPipelineName = "googlecontrolplane"
 
 func pipelineProcessorList(pipelineConf any) []any {
 	m, _ := pipelineConf.(map[string]any)

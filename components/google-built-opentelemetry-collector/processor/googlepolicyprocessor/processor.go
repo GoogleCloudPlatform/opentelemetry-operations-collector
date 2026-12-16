@@ -29,13 +29,15 @@ import (
 )
 
 type googlePolicyProcessor struct {
-	cfg       *Config
-	logger    *zap.Logger
-	evaluator atomic.Pointer[Evaluator]
-	watcherCh googlepolicy.WatcherChannel
-	stopCh    chan struct{}
-	stopOnce  sync.Once
-	wg        sync.WaitGroup
+	cfg        *Config
+	logger     *zap.Logger
+	pipelineID string
+	evaluator  atomic.Pointer[Evaluator]
+	watcherCh  googlepolicy.WatcherChannel
+	stopCh     chan struct{}
+	stopOnce   sync.Once
+	wg         sync.WaitGroup
+	registered bool
 }
 
 func newGooglePolicyProcessor(cfg *Config, logger *zap.Logger) *googlePolicyProcessor {
@@ -55,6 +57,11 @@ func (p *googlePolicyProcessor) start(_ context.Context, _ component.Host) error
 
 	p.wg.Add(1)
 	go p.watchPolicies()
+
+	if !p.registered {
+		googlepolicy.RegisterProcessor(p.pipelineID)
+		p.registered = true
+	}
 
 	return nil
 }
@@ -117,6 +124,10 @@ func (p *googlePolicyProcessor) watchPolicies() {
 func (p *googlePolicyProcessor) shutdown(_ context.Context) error {
 	p.logger.Info("Shutting down Google policy processor")
 	p.stopOnce.Do(func() {
+		if p.registered {
+			googlepolicy.UnregisterProcessor(p.pipelineID)
+			p.registered = false
+		}
 		if p.stopCh != nil {
 			close(p.stopCh)
 		}

@@ -36,6 +36,7 @@ func resetState(t *testing.T) {
 	previousPolicySets = []*PolicySet{}
 	watcherChannels = []chan struct{}{}
 	activeProviders.Store(0)
+	activeProcessors = map[string]int{}
 	// Restored here as well as by the tests that shrink it, so a test that
 	// forgets cannot quietly change the outcome of everything that runs after.
 	maxPreviousPolicySets = defaultMaxPreviousPolicySets
@@ -59,6 +60,40 @@ func TestRegisterUnregisterProvider(t *testing.T) {
 
 	UnregisterProvider()
 	assert.False(t, IsControlPlaneActive())
+}
+
+func TestRegisterUnregisterProcessor(t *testing.T) {
+	resetState(t)
+
+	logsPipe := CanonicalPipelineID(SignalLogs)
+	metricsPipe := CanonicalPipelineID(SignalMetrics)
+	assert.Equal(t, "logs/googlecontrolplane", logsPipe)
+	assert.Equal(t, "metrics/googlecontrolplane", metricsPipe)
+	assert.Equal(t, "traces/googlecontrolplane", CanonicalPipelineID(SignalTraces))
+
+	// Empty pipeline IDs are ignored.
+	RegisterProcessor("")
+	assert.False(t, HasActiveProcessor(""))
+	UnregisterProcessor("")
+
+	assert.False(t, HasActiveProcessor(logsPipe))
+
+	// Multiple instances on the same pipeline are reference-counted.
+	RegisterProcessor(logsPipe)
+	RegisterProcessor(logsPipe)
+	assert.True(t, HasActiveProcessor(logsPipe))
+	assert.False(t, HasActiveProcessor(metricsPipe))
+
+	UnregisterProcessor(logsPipe)
+	assert.True(t, HasActiveProcessor(logsPipe))
+
+	UnregisterProcessor(logsPipe)
+	assert.False(t, HasActiveProcessor(logsPipe))
+
+	// Extra unregister calls do not underflow below zero.
+	UnregisterProcessor(logsPipe)
+	RegisterProcessor(logsPipe)
+	assert.True(t, HasActiveProcessor(logsPipe))
 }
 
 func TestSetActivePolicySet_NilHandling(t *testing.T) {

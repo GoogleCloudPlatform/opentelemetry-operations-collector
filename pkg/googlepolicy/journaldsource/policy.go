@@ -33,11 +33,28 @@ import (
 const (
 	PolicyType = "journald_source"
 
+	// DefaultPriority collects all syslog priorities 0 (emerg) through 7 (debug)
+	// so LogFilterPolicy controls debug filtering rather than dropping LOG_DEBUG
+	// in journalctl before the pipeline runs.
+	DefaultPriority = "debug"
+
+	// DefaultConvertToSemanticConventions pins the structured systemd.journal-fields(7)
+	// map body contract so upstream journaldreceiver default changes cannot silently
+	// switch LogRecord.body to a scalar string and break inline operators or parsers.
+	DefaultConvertToSemanticConventions = false
+
 	// collectorLogFilterExpr drops the collector's own log records across both Linux VM systemd
 	// services and containerized environments (Kubernetes DaemonSet / Docker) to prevent self-logging loops.
 	collectorLogFilterExpr = `(body._COMM != nil && body._COMM == "otelcol-google") || ` +
 		`(body._SYSTEMD_UNIT != nil && body._SYSTEMD_UNIT == "otelcol-google.service") || ` +
 		`(body.SYSLOG_IDENTIFIER != nil && body.SYSLOG_IDENTIFIER == "otelcol-google")`
+
+	// priorityParserIfExpr guards severity_parser so only canonical syslog priority
+	// strings "0"-"7" are parsed. Checking type(body.PRIORITY) == "string" first
+	// avoids expr-lang/expr's inArray map[string]struct{} optimization panicking on
+	// non-string values (such as repeated PRIORITY arrays), and restricting to "0"-"7"
+	// prevents unmapped strings from leaking into LogRecord.severity_text.
+	priorityParserIfExpr = `type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]`
 )
 
 var receiverID = component.MustNewIDWithName("journald", "googlecontrolplane")
@@ -161,7 +178,9 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 	cfg := map[string]any{
 		"receivers": map[string]any{
 			receiverID.String(): map[string]any{
-				"storage": googlepolicy.StorageExtensionID.String(),
+				"convert_to_semantic_conventions": DefaultConvertToSemanticConventions,
+				"priority":                        DefaultPriority,
+				"storage":                         googlepolicy.StorageExtensionID.String(),
 				"operators": []any{
 					map[string]any{
 						"type": "filter",
@@ -171,8 +190,9 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 					map[string]any{
 						"type":           "severity_parser",
 						"id":             "parse_journald_priority",
-						"if":             "body.PRIORITY != nil",
+						"if":             priorityParserIfExpr,
 						"parse_from":     "body.PRIORITY",
+						"preset":         "none",
 						"overwrite_text": true,
 						"mapping": map[string]any{
 							"fatal":  "0",

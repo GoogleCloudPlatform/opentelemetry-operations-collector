@@ -37,6 +37,11 @@ const (
 	DefaultCollectionIntervalSeconds int32 = 60
 	MinCollectionIntervalSeconds     int32 = 10
 	MaxCollectionIntervalSeconds     int32 = 86400
+
+	// defaultInitialDelay overrides hostmetricsreceiver's 1s default so the first
+	// scrape after a live reload or restart respects Cloud Monitoring's 5-second
+	// minimum sampling period.
+	defaultInitialDelay = 5 * time.Second
 )
 
 var receiverID = component.MustNewIDWithName("hostmetrics", "googlecontrolplane")
@@ -209,6 +214,7 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 		"receivers": map[string]any{
 			receiverID.String(): map[string]any{
 				"collection_interval": fmt.Sprintf("%ds", p.EffectiveCollectionIntervalSeconds()),
+				"initial_delay":       defaultInitialDelay.String(),
 				"scrapers":            scrapers,
 			},
 		},

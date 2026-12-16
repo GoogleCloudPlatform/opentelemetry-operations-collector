@@ -55,8 +55,8 @@ const (
 //     policy ID renames).
 //   - Built-in Guardrails: Automatically sets `include_file_path: true` (so
 //     `LogFilterPolicy` can match on `log.file.path` / `log.file.name`) and
-//     excludes compressed binary archives (`**/*.gz`, `**/*.bz2`, `**/*.xz`,
-//     `**/*.zst`, `**/*.zip`).
+//     excludes binary archives matching `.gz`, `.bz2`, `.xz`, `.zst`, `.zip`,
+//     `.tgz`, `.tbz2`, `.txz`, `.tzst`, or `.tar` (case-insensitively).
 type FileLogSourcePolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Unique identifier for the policy within its configuration scope.

@@ -274,11 +274,16 @@ func TestPolicy_Metadata(t *testing.T) {
 
 	// Exclude patterns and immutability check.
 	assert.Equal(t, []string{
-		"**/*.gz",
-		"**/*.bz2",
-		"**/*.xz",
-		"**/*.zst",
-		"**/*.zip",
+		"**/*.[gG][zZ]",
+		"**/*.[bB][zZ]2",
+		"**/*.[xX][zZ]",
+		"**/*.[zZ][sS][tT]",
+		"**/*.[zZ][iI][pP]",
+		"**/*.[tT][gG][zZ]",
+		"**/*.[tT][bB][zZ]2",
+		"**/*.[tT][xX][zZ]",
+		"**/*.[tT][zZ][sS][tT]",
+		"**/*.[tT][aA][rR]",
 	}, DefaultExcludePatterns())
 	patterns := DefaultExcludePatterns()
 	patterns[0] = "mutated"
@@ -314,11 +319,16 @@ func TestPolicy_Evaluate(t *testing.T) {
 
 	assert.Equal(t, []string{"/var/log/app/*.log"}, cfgMap["include"])
 	assert.Equal(t, []string{
-		"**/*.gz",
-		"**/*.bz2",
-		"**/*.xz",
-		"**/*.zst",
-		"**/*.zip",
+		"**/*.[gG][zZ]",
+		"**/*.[bB][zZ]2",
+		"**/*.[xX][zZ]",
+		"**/*.[zZ][sS][tT]",
+		"**/*.[zZ][iI][pP]",
+		"**/*.[tT][gG][zZ]",
+		"**/*.[tT][bB][zZ]2",
+		"**/*.[tT][xX][zZ]",
+		"**/*.[tT][zZ][sS][tT]",
+		"**/*.[tT][aA][rR]",
 	}, cfgMap["exclude"])
 	assert.Equal(t, true, cfgMap["include_file_path"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), cfgMap["storage"])

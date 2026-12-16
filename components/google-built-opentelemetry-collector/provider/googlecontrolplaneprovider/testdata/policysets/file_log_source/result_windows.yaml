@@ -206,11 +206,16 @@ processors:
 receivers:
     filelog/googlecontrolplane:
         exclude:
-            - '**/*.gz'
-            - '**/*.bz2'
-            - '**/*.xz'
-            - '**/*.zst'
-            - '**/*.zip'
+            - '**/*.[gG][zZ]'
+            - '**/*.[bB][zZ]2'
+            - '**/*.[xX][zZ]'
+            - '**/*.[zZ][sS][tT]'
+            - '**/*.[zZ][iI][pP]'
+            - '**/*.[tT][gG][zZ]'
+            - '**/*.[tT][bB][zZ]2'
+            - '**/*.[tT][xX][zZ]'
+            - '**/*.[tT][zZ][sS][tT]'
+            - '**/*.[tT][aA][rR]'
         include:
             - /var/log/app/*.log
             - /var/log/syslog

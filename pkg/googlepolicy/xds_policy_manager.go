@@ -1059,19 +1059,31 @@ func (w *policyResourceWatcher) ResourceChanged(data xdsclient.ResourceData, don
 		return
 	}
 	if !d.skip && (d.version == "" || d.version != w.m.LastAppliedVersion()) {
+		skipped := len(d.policySet.FailedPolicies)
 		if active := ActivePolicySet(); len(d.policySet.Policies) == 0 && active != nil && len(active.Policies) > 0 {
-			w.m.logger.Warn("xDS revision contains no policies, clearing the active policy set",
-				zap.String("version", d.version),
-			)
+			if skipped > 0 {
+				w.m.logger.Warn("All policies in xDS revision were skipped due to unsupported RE2 regex syntax, clearing the active policy set",
+					zap.String("version", d.version),
+					zap.Int("skipped_policies", skipped),
+				)
+			} else {
+				w.m.logger.Warn("xDS revision contains no policies, clearing the active policy set",
+					zap.String("version", d.version),
+				)
+			}
 		}
 		SetActivePolicySet(d.policySet)
 		w.m.setLastAppliedState(d.version, d.rawBytes)
 		if d.policySetRevision != "" {
-			w.m.logger.Info("Applied xDS policy set",
+			fields := []zap.Field{
 				zap.String("version", d.version),
 				zap.String("policy_set_revision", d.policySetRevision),
 				zap.Int("policies_loaded", len(d.policySet.Policies)),
-			)
+			}
+			if skipped > 0 {
+				fields = append(fields, zap.Int("skipped_policies", skipped))
+			}
+			w.m.logger.Info("Applied xDS policy set", fields...)
 		}
 	}
 	w.m.markReady()
@@ -1270,11 +1282,26 @@ func (d *telemetryCollectorDecoder) Decode(resource *xdsclient.AnyProto, options
 		policySet.RevisionCreateTime = manifest.revisionCreateTime
 	}
 	if makeErr != nil {
-		d.m.logger.Warn("xDS revision contains invalid policies, sending NACK",
+		if !allUnsupportedRegexErrors(makeErr) {
+			d.m.logger.Warn("xDS revision contains invalid policies, sending NACK",
+				zap.String("version", version),
+				zap.Error(makeErr),
+			)
+			return &xdsclient.DecodeResult{Name: resourceName}, makeErr
+		}
+		if conflictErr := conflictingDuplicatePolicyError(manifest.policies); conflictErr != nil {
+			makeErr = errors.Join(makeErr, conflictErr)
+			d.m.logger.Warn("xDS revision contains conflicting duplicate policy IDs, sending NACK",
+				zap.String("version", version),
+				zap.Error(makeErr),
+			)
+			return &xdsclient.DecodeResult{Name: resourceName}, makeErr
+		}
+		d.m.logger.Warn("xDS revision contains policies with unsupported RE2 regex syntax; failing open for affected policies",
 			zap.String("version", version),
+			zap.Int("skipped_policies", len(policySet.FailedPolicies)),
 			zap.Error(makeErr),
 		)
-		return &xdsclient.DecodeResult{Name: resourceName}, makeErr
 	}
 
 	rawBytes := marshalCollectorBytes(manifest.policySetRevision, manifest.policies)
@@ -1288,6 +1315,48 @@ func (d *telemetryCollectorDecoder) Decode(resource *xdsclient.AnyProto, options
 			rawBytes:          rawBytes,
 		},
 	}, nil
+}
+
+// allUnsupportedRegexErrors reports whether err, as returned by
+// MakePolicySetFromProtos via errors.Join, contains at least one entry and
+// every joined entry wraps ErrPolicyUnsupportedRegex.
+func allUnsupportedRegexErrors(err error) bool {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return false
+	}
+	errs := joined.Unwrap()
+	if len(errs) == 0 {
+		return false
+	}
+	for _, e := range errs {
+		if !errors.Is(e, ErrPolicyUnsupportedRegex) {
+			return false
+		}
+	}
+	return true
+}
+
+func conflictingDuplicatePolicyError(msgs []proto.Message) error {
+	seen := make(map[string]proto.Message, len(msgs))
+	for _, msg := range msgs {
+		idGetter, ok := msg.(interface{ GetId() string })
+		if !ok {
+			continue
+		}
+		id := idGetter.GetId()
+		if id == "" {
+			continue
+		}
+		if prev, exists := seen[id]; exists {
+			if !proto.Equal(prev, msg) {
+				return fmt.Errorf("%w: %w: %q", ErrPolicyFailedValidation, ErrDuplicatePolicyID, id)
+			}
+			continue
+		}
+		seen[id] = msg
+	}
+	return nil
 }
 
 func marshalCollectorBytes(policySetRevision string, policyProtos []proto.Message) []byte {

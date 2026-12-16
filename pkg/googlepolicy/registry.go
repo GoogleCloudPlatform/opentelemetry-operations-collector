@@ -31,6 +31,7 @@ var (
 	ErrPolicyProtoInvalid           = errors.New("policy driver returned an invalid proto")
 	ErrPolicyProtoMismatch          = errors.New("policy proto does not match the driver's message type")
 	ErrPolicyUnknownFields          = errors.New("policy proto contains unknown fields")
+	ErrPolicyUnsupportedRegex       = errors.New("policy uses valid RE2 regex syntax unsupported by Go regexp")
 	ErrPolicyTypeNotFound           = errors.New("no driver found for policy type")
 	ErrPolicyFailedToLoad           = errors.New("failed to load policy")
 	ErrPolicyFailedValidation       = errors.New("policy validation failed")

@@ -142,12 +142,21 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 		}
 	}
 
-	var redactions []compiledAction
+	var (
+		redactions     []compiledAction
+		unsupportedErr error
+	)
 	if len(pb.GetRedactions()) > 0 {
 		redactions = make([]compiledAction, 0, len(pb.GetRedactions()))
 		for i, op := range pb.GetRedactions() {
 			crd, err := compileRedact(op)
 			if err != nil {
+				if errors.Is(err, googlepolicy.ErrPolicyUnsupportedRegex) {
+					if unsupportedErr == nil {
+						unsupportedErr = fmt.Errorf("redactions[%d]: %w", i, err)
+					}
+					continue
+				}
 				return nil, fmt.Errorf("redactions[%d]: %w", i, err)
 			}
 			redactions = append(redactions, crd)
@@ -161,6 +170,9 @@ func NewPolicyFromProto(pb *policyv1.LogTransformPolicy) (*Policy, error) {
 			return nil, fmt.Errorf("matcher[%d]: %w", i, err)
 		}
 		matchers = append(matchers, cm)
+	}
+	if unsupportedErr != nil {
+		return nil, unsupportedErr
 	}
 
 	return &Policy{
@@ -707,12 +719,19 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 		return nil, fmt.Errorf("%w: %T", ErrUnsupportedAction, m)
 	}
 	redactStr, err := matcher.CompileStringRedactor(regex, replacement)
+	var unsupportedErr error
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, matcher.ErrUnsupportedRE2Syntax) {
+			return nil, err
+		}
+		unsupportedErr = fmt.Errorf("%w: %w", googlepolicy.ErrPolicyUnsupportedRegex, err)
 	}
 
 	switch {
 	case isLogAttr:
+		if unsupportedErr != nil {
+			return nil, unsupportedErr
+		}
 		return func(ctx googlepolicy.LogContext) bool {
 			if ctx.Record == (plog.LogRecord{}) {
 				return false
@@ -725,6 +744,9 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 		}, nil
 
 	case isBodyField:
+		if unsupportedErr != nil {
+			return nil, unsupportedErr
+		}
 		return func(ctx googlepolicy.LogContext) bool {
 			if ctx.Record == (plog.LogRecord{}) {
 				return false
@@ -741,7 +763,14 @@ func compileRedact(a *policyv1.LogRedaction) (compiledAction, error) {
 		}, nil
 
 	case isRecordField:
-		return compileRecordFieldRedact(recordField, hasRegex, redactStr, replacement)
+		action, recErr := compileRecordFieldRedact(recordField, hasRegex, redactStr, replacement)
+		if recErr != nil {
+			return nil, recErr
+		}
+		if unsupportedErr != nil {
+			return nil, unsupportedErr
+		}
+		return action, nil
 
 	default:
 		return nil, ErrMissingTarget

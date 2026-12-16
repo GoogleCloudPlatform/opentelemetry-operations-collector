@@ -2543,3 +2543,101 @@ func TestPolicyValidationAtomicMultiStageAndUnknownRedactionWireField(t *testing
 		assert.Equal(t, googlepolicy.PolicyClassTransformation, ps.FailedPolicies[0].Class)
 	})
 }
+
+func TestLogRedactionRE2Compatibility(t *testing.T) {
+	t.Run("unsupported valid RE2 fails open at policy level via MakePolicySetFromProtos", func(t *testing.T) {
+		for _, pattern := range []string{`(?P<α>abc)`, `(?<α>abc)`, `\C`} {
+			unsupported := &policyv1.LogTransformPolicy{
+				Id:        "p-unsupported-" + pattern,
+				Additions: addOps(logTargetAttr("tag"), strVal("v"), true),
+				Redactions: []*policyv1.LogRedaction{
+					{
+						Target:  logTargetAttr("body"),
+						Pattern: &policyv1.LogRedaction_Regex{Regex: pattern},
+						Mask:    &policyv1.LogRedaction_Replacement{Replacement: "[${α}]"},
+					},
+				},
+			}
+			valid := &policyv1.LogTransformPolicy{
+				Id:         "p-valid",
+				Redactions: redactOps(logTargetAttr("secret"), `\d+`, "X"),
+			}
+
+			_, err := NewPolicyFromProto(unsupported)
+			require.ErrorIs(t, err, googlepolicy.ErrPolicyUnsupportedRegex)
+
+			ps, err := googlepolicy.MakePolicySetFromProtos("test-ps", "rev1", []proto.Message{unsupported, valid})
+			require.Error(t, err)
+			require.Contains(t, ps.Policies, "p-valid")
+			require.NotContains(t, ps.Policies, unsupported.Id)
+			require.Len(t, ps.FailedPolicies, 1)
+			assert.Equal(t, unsupported.Id, ps.FailedPolicies[0].ID)
+			assert.Equal(t, googlepolicy.PolicyClassTransformation, ps.FailedPolicies[0].Class)
+			assert.ErrorIs(t, ps.FailedPolicies[0].Err, googlepolicy.ErrPolicyUnsupportedRegex)
+			assert.ErrorIs(t, ps.FailedPolicies[0].Err, googlepolicy.ErrPolicyFailedValidation)
+			assert.Equal(t, "policy_failed_validation", googlepolicy.ClassifyPolicyError(ps.FailedPolicies[0].Err))
+		}
+	})
+
+	t.Run("unsupported RE2 does not mask invalid redaction, target, Go-only class, or matcher", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			policy *policyv1.LogTransformPolicy
+		}{
+			{
+				name: "later invalid regex",
+				policy: &policyv1.LogTransformPolicy{
+					Id: "p-mixed-bad-regex",
+					Redactions: []*policyv1.LogRedaction{
+						{Target: logTargetAttr("a"), Pattern: &policyv1.LogRedaction_Regex{Regex: `(?P<α>abc)`}},
+						{Target: logTargetAttr("b"), Pattern: &policyv1.LogRedaction_Regex{Regex: `[unclosed`}},
+					},
+				},
+			},
+			{
+				name: "later Go-only Unicode class",
+				policy: &policyv1.LogTransformPolicy{
+					Id: "p-mixed-go-only",
+					Redactions: []*policyv1.LogRedaction{
+						{Target: logTargetAttr("a"), Pattern: &policyv1.LogRedaction_Regex{Regex: `\C`}},
+						{Target: logTargetAttr("b"), Pattern: &policyv1.LogRedaction_Regex{Regex: `\p{Letter}`}},
+					},
+				},
+			},
+			{
+				name: "immutable record field target",
+				policy: &policyv1.LogTransformPolicy{
+					Id:         "p-immutable-target",
+					Redactions: redactOps(logTargetRecordField(policyv1.LogRecordField_LOG_RECORD_FIELD_TRACE_ID), `(?P<α>abc)`, "X"),
+				},
+			},
+			{
+				name: "invalid matcher",
+				policy: &policyv1.LogTransformPolicy{
+					Id: "p-bad-matcher",
+					Matchers: []*policyv1.LogMatcher{
+						{Target: logAttrTarget("a")},
+					},
+					Redactions: redactOps(logTargetAttr("a"), `(?P<α>abc)`, "X"),
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := NewPolicyFromProto(tc.policy)
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, googlepolicy.ErrPolicyUnsupportedRegex)
+			})
+		}
+	})
+
+	t.Run("rejects Go-only Unicode class extensions as regular validation error", func(t *testing.T) {
+		_, err := NewPolicyFromProto(&policyv1.LogTransformPolicy{
+			Id:         "p-go-only-class",
+			Redactions: redactOps(logTargetAttr("msg"), `\p{Cn}`, "X"),
+		})
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, googlepolicy.ErrPolicyUnsupportedRegex)
+		assert.ErrorContains(t, err, "invalid redact regex")
+	})
+}

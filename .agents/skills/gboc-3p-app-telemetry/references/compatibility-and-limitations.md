@@ -310,9 +310,11 @@ counts and the entries that differ are in
 [../samples/README.md](../samples/README.md). The run scripts started the
 collector through its `otelcol-google` systemd unit.
 
-For Tomcat, "an earlier version" means the live comparison used a properties
-file for the scraper settings. The environment file, loopback JMX and hardened
-unit in the sample were checked afterwards for metrics only; see
+For Tomcat, "an earlier version" means the live comparison used scraper
+1.62.1-alpha with a properties file for its settings. The environment file,
+loopback JMX and hardened unit in the sample were checked afterwards for
+metrics only, with scraper 1.63.0-alpha; see [jmx-metrics.md](jmx-metrics.md).
+The sample header installs v1.63.0 with the same checksum check as
 [jmx-metrics.md](jmx-metrics.md).
 
 ### How the samples differ from the examples
@@ -325,7 +327,6 @@ unit in the sample were checked afterwards for metrics only; see
 | Metric instrumentation labels (native receivers) | The receiver's own scope name and the collector version | `agent.googleapis.com/<app>`, version `1.0`, set by a scope transform |
 | Parameters | `${env:NAME:-default}` variables | Fixed values on lines marked `CHANGE ME` |
 | Credentials | `${env:NAME}` from a root-only environment file named in a systemd drop-in | `${env:<APP>_PASSWORD}` from `/etc/otelcol-google/otelcol-google.conf` (mode 0640, group `otelcol-google`) |
-| Scraper jar (JMX) | v1.63.0, installed with a checksum check | 1.62.1-alpha from Maven Central in the Tomcat sample header, without a checksum check |
 
 ### Not tested for the samples
 

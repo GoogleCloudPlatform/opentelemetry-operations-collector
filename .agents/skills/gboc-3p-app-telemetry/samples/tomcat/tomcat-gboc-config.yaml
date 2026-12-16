@@ -37,9 +37,10 @@
 #   4. Run the JMX Metric Scraper as a systemd service (JRE 11+; Tomcat's Java is fine).
 #      Companion files next to this config:
 #        sudo install -d -o root -g root -m 0755 /opt/otel /etc/otel
-#        sudo curl -sSfL -o /opt/otel/opentelemetry-jmx-scraper.jar \
-#          https://repo1.maven.org/maven2/io/opentelemetry/contrib/opentelemetry-jmx-scraper/1.62.1-alpha/opentelemetry-jmx-scraper-1.62.1-alpha.jar
-#        sudo chown root:root /opt/otel/opentelemetry-jmx-scraper.jar && sudo chmod 0644 /opt/otel/opentelemetry-jmx-scraper.jar
+#        curl -fsSL -o /tmp/opentelemetry-jmx-scraper.jar \
+#          https://github.com/open-telemetry/opentelemetry-java-contrib/releases/download/v1.63.0/opentelemetry-jmx-scraper.jar
+#        echo "99c61b1f4ac58c918b0042e761356e7040a675b4cee920cccf3fa9e763ce0369  /tmp/opentelemetry-jmx-scraper.jar" | sha256sum -c - \
+#          && sudo install -o root -g root -m 0644 /tmp/opentelemetry-jmx-scraper.jar /opt/otel/opentelemetry-jmx-scraper.jar
 #        sudo install -o root -g root -m 0600 jmx-scraper-tomcat.env /etc/otel/jmx-scraper-tomcat.env
 #        sudo install -o root -g root -m 0644 otel-jmx-scraper-tomcat.service /etc/systemd/system/
 #        sudo systemctl daemon-reload && sudo systemctl enable --now otel-jmx-scraper-tomcat.service

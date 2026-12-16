@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -521,6 +522,15 @@ type stubLogsProcessor struct {
 	consumer.Logs
 }
 
+type interceptLogsProcessor struct {
+	processor.Logs
+	consume func(context.Context, plog.Logs) error
+}
+
+func (p *interceptLogsProcessor) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
+	return p.consume(ctx, ld)
+}
+
 type envDetectorAttributesConfig struct {
 	Included []string `mapstructure:"included"`
 	Excluded []string `mapstructure:"excluded"`
@@ -817,12 +827,17 @@ func startCollectorWithURIs(t *testing.T, otelcolBin string, configURIs ...strin
 
 func startInProcessCollector(t *testing.T, configURIs ...string) *collectorHandle {
 	t.Helper()
+	return startInProcessCollectorWithFactories(t, testCollectorFactories, configURIs...)
+}
+
+func startInProcessCollectorWithFactories(t *testing.T, factories func() (otelcol.Factories, error), configURIs ...string) *collectorHandle {
+	t.Helper()
 	t.Setenv("FLEET_ID", "test-fleet")
 
 	logBuf := &syncBuffer{}
 	set := otelcol.CollectorSettings{
 		BuildInfo:               component.NewDefaultBuildInfo(),
-		Factories:               testCollectorFactories,
+		Factories:               factories,
 		DisableGracefulShutdown: true,
 		SkipSettingGRPCLogger:   true,
 		ConfigProviderSettings: otelcol.ConfigProviderSettings{
@@ -3064,6 +3079,255 @@ func TestFileLogSourcePolicy_Integration(t *testing.T) {
 	if filepath.Clean(foundFilePath) != filepath.Clean(logFilePath) {
 		t.Errorf("expected log.file.path attribute %q, got %q", logFilePath, foundFilePath)
 	}
+}
+
+func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
+	tempDir := t.TempDir()
+	logsDir := filepath.Join(tempDir, "logs")
+	if err := os.MkdirAll(logsDir, 0755); err != nil {
+		t.Fatalf("failed to create logs directory: %v", err)
+	}
+	logFilePath := filepath.Join(logsDir, "app.log")
+
+	policiesDir := filepath.Join(tempDir, "policies")
+	if err := os.MkdirAll(policiesDir, 0755); err != nil {
+		t.Fatalf("failed to create policies directory: %v", err)
+	}
+	policyContent := fmt.Sprintf(`{
+  "type": "file_log_source",
+  "id": "app-filelog-source",
+  "included_paths": [%q]
+}`, filepath.ToSlash(logFilePath))
+	if err := os.WriteFile(filepath.Join(policiesDir, "01-filelog.json"), []byte(policyContent), 0644); err != nil {
+		t.Fatalf("failed to write filelog source policy: %v", err)
+	}
+	policyURI := fmt.Sprintf("googlecontrolplane:file:%s", filepath.ToSlash(policiesDir))
+
+	resolveFileLogConfig := func(t *testing.T, uris ...string) *filelogreceiver.FileLogConfig {
+		t.Helper()
+		t.Setenv("FLEET_ID", "test-fleet")
+		t.Cleanup(func() {
+			googlepolicy.SetActivePolicySet(nil)
+		})
+		resolver, err := confmap.NewResolver(confmap.ResolverSettings{
+			URIs: uris,
+			ProviderFactories: []confmap.ProviderFactory{
+				googlecontrolplaneprovider.NewFactory(),
+				yamlprovider.NewFactory(),
+			},
+			DefaultScheme: "yaml",
+		})
+		if err != nil {
+			t.Fatalf("failed to create confmap resolver: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := resolver.Shutdown(context.Background()); err != nil {
+				t.Errorf("failed to shut down confmap resolver: %v", err)
+			}
+		})
+		conf, err := resolver.Resolve(context.Background())
+		if err != nil {
+			t.Fatalf("failed to resolve config: %v", err)
+		}
+		sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+		if err != nil {
+			t.Fatalf("failed to extract filelog/googlecontrolplane config: %v", err)
+		}
+		cfg := filelogreceiver.NewFactory().CreateDefaultConfig().(*filelogreceiver.FileLogConfig)
+		if err := sub.Unmarshal(cfg); err != nil {
+			t.Fatalf("failed to unmarshal filelog/googlecontrolplane config: %v", err)
+		}
+		return cfg
+	}
+
+	t.Run("enables_retry_with_upstream_defaults_and_allows_override", func(t *testing.T) {
+		cfg := resolveFileLogConfig(t, policyURI)
+		if !cfg.RetryOnFailure.Enabled {
+			t.Fatalf("expected retry_on_failure.enabled=true, got false")
+		}
+		if cfg.RetryOnFailure.InitialInterval != time.Second {
+			t.Errorf("expected initial_interval=1s, got %v", cfg.RetryOnFailure.InitialInterval)
+		}
+		if cfg.RetryOnFailure.MaxInterval != 30*time.Second {
+			t.Errorf("expected max_interval=30s, got %v", cfg.RetryOnFailure.MaxInterval)
+		}
+		if cfg.RetryOnFailure.MaxElapsedTime != 5*time.Minute {
+			t.Errorf("expected max_elapsed_time=5m, got %v", cfg.RetryOnFailure.MaxElapsedTime)
+		}
+
+		overrideCfg := resolveFileLogConfig(
+			t,
+			policyURI,
+			"yaml:receivers::filelog/googlecontrolplane::retry_on_failure::enabled: false",
+		)
+		if overrideCfg.RetryOnFailure.Enabled {
+			t.Fatalf("expected yaml override to set retry_on_failure.enabled=false, got true")
+		}
+		if overrideCfg.RetryOnFailure.InitialInterval != time.Second ||
+			overrideCfg.RetryOnFailure.MaxInterval != 30*time.Second ||
+			overrideCfg.RetryOnFailure.MaxElapsedTime != 5*time.Minute {
+			t.Errorf("expected yaml override to preserve backoff defaults, got %+v", overrideCfg.RetryOnFailure)
+		}
+	})
+
+	t.Run("retries_transient_enospc_and_stops_promptly", func(t *testing.T) {
+		if resolveOtelcolBinary(t) != "" {
+			t.Skip("cannot inject transient queue_batch ENOSPC into external --otelcol binary")
+		}
+
+		const (
+			readyMsg         = "filelog-retry-ready-marker"
+			retryMsg         = "filelog-retry-after-enospc"
+			syncRetryMsg     = "filelog-sync-retry-after-enospc"
+			shutdownMsg      = "filelog-retry-block-until-shutdown"
+			emitterBatchSize = 100
+		)
+
+		var (
+			transientFailures atomic.Int32
+			asyncBatchSize    atomic.Int32
+			syncFailures      atomic.Int32
+			syncBatchSize     atomic.Int32
+			shutdownRetryOnce sync.Once
+		)
+		shutdownRetryStarted := make(chan struct{})
+
+		factoriesFn := func() (otelcol.Factories, error) {
+			factories, err := testCollectorFactories()
+			if err != nil {
+				return otelcol.Factories{}, err
+			}
+			qbType := component.MustNewType("queue_batch")
+			baseQB := factories.Processors[qbType]
+			factories.Processors[qbType] = processor.NewFactory(
+				qbType,
+				baseQB.CreateDefaultConfig,
+				processor.WithTraces(baseQB.CreateTraces, component.StabilityLevelAlpha),
+				processor.WithMetrics(baseQB.CreateMetrics, component.StabilityLevelAlpha),
+				processor.WithLogs(func(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Logs) (processor.Logs, error) {
+					proc, err := baseQB.CreateLogs(ctx, set, cfg, next)
+					if err != nil || set.ID.Name() != "default_gcp_destination_batch_logs" {
+						return proc, err
+					}
+					return &interceptLogsProcessor{
+						Logs: proc,
+						consume: func(cctx context.Context, ld plog.Logs) error {
+							bodies := extractAllLogBodies([]plog.Logs{ld})
+							if slices.Contains(bodies, retryMsg) && transientFailures.CompareAndSwap(0, 1) {
+								asyncBatchSize.Store(int32(ld.LogRecordCount()))
+								return syscall.ENOSPC
+							}
+							if slices.Contains(bodies, syncRetryMsg) && syncFailures.CompareAndSwap(0, 1) {
+								syncBatchSize.Store(int32(ld.LogRecordCount()))
+								return syscall.ENOSPC
+							}
+							if slices.Contains(bodies, shutdownMsg) {
+								shutdownRetryOnce.Do(func() { close(shutdownRetryStarted) })
+								return syscall.ENOSPC
+							}
+							return proc.ConsumeLogs(cctx, ld)
+						},
+					}, nil
+				}, component.StabilityLevelAlpha),
+			)
+			return factories, nil
+		}
+
+		h := newTestHarness(t, tempDir)
+		col := startInProcessCollectorWithFactories(
+			t,
+			factoriesFn,
+			policyURI,
+			fmt.Sprintf("file:%s", filepath.ToSlash(h.pipelineCfgPath)),
+		)
+
+		appendRaw := func(data string) {
+			t.Helper()
+			f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+			if err != nil {
+				t.Fatalf("failed to open log file %s: %v", logFilePath, err)
+			}
+			if _, err := f.WriteString(data); err != nil {
+				_ = f.Close()
+				t.Fatalf("failed to write to log file: %v", err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatalf("failed to close log file: %v", err)
+			}
+		}
+
+		waitForBodyCount := func(target string) int {
+			t.Helper()
+			deadline := time.Now().Add(10 * time.Second)
+			var count int
+			for time.Now().Before(deadline) {
+				count = 0
+				for _, body := range extractAllLogBodies(h.selfMockSrv.CollectedLogs()) {
+					if body == target {
+						count++
+					}
+				}
+				if count > 0 {
+					return count
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			return count
+		}
+
+		// Wait until filelog is actively tailing app.log past start_at: end.
+		readyDeadline := time.Now().Add(10 * time.Second)
+		for !slices.Contains(extractAllLogBodies(h.selfMockSrv.CollectedLogs()), readyMsg) {
+			if time.Now().After(readyDeadline) {
+				t.Fatalf("timed out waiting for ready marker.\ncollector logs:\n%s", col.logs())
+			}
+			appendRaw(readyMsg + "\n")
+			time.Sleep(200 * time.Millisecond)
+		}
+
+		// Async emitter path (< 100 entries): write once and confirm retry after ENOSPC.
+		appendRaw(retryMsg + "\n")
+		if got := waitForBodyCount(retryMsg); got != 1 {
+			t.Fatalf("expected %q to be delivered once after transient ENOSPC, got %d.\ncollector logs:\n%s", retryMsg, got, col.logs())
+		}
+		if got := transientFailures.Load(); got != 1 {
+			t.Fatalf("expected 1 injected async ENOSPC failure, got %d", got)
+		}
+		if got := asyncBatchSize.Load(); got <= 0 || got >= emitterBatchSize {
+			t.Fatalf("expected async batch size in (0, %d), got %d", emitterBatchSize, got)
+		}
+
+		// Synchronous emitter path (>= 100 entries): write one full batch and confirm retry after ENOSPC.
+		syncBatch := strings.Repeat("filelog-sync-pad\n", emitterBatchSize-1) + syncRetryMsg + "\n"
+		appendRaw(syncBatch)
+		if got := waitForBodyCount(syncRetryMsg); got != 1 {
+			t.Fatalf("expected %q to be delivered once after transient ENOSPC, got %d.\ncollector logs:\n%s", syncRetryMsg, got, col.logs())
+		}
+		if got := syncFailures.Load(); got != 1 {
+			t.Fatalf("expected 1 injected sync ENOSPC failure, got %d", got)
+		}
+		if got := syncBatchSize.Load(); got < emitterBatchSize {
+			t.Fatalf("expected sync batch size >= %d, got %d", emitterBatchSize, got)
+		}
+
+		if strings.Contains(col.logs(), "Enable retry_on_failure") {
+			t.Errorf("unexpected disabled retry_on_failure log message.\ncollector logs:\n%s", col.logs())
+		}
+
+		// Trigger persistent ENOSPC on a synchronous 100-entry batch and verify shutdown cancels backoff promptly.
+		shutdownBatch := strings.Repeat("filelog-sync-pad\n", emitterBatchSize-1) + shutdownMsg + "\n"
+		appendRaw(shutdownBatch)
+		select {
+		case <-shutdownRetryStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for shutdown retry to start.\ncollector logs:\n%s", col.logs())
+		}
+		stopStart := time.Now()
+		col.shutdown(t)
+		if elapsed := time.Since(stopStart); elapsed >= 5*time.Second {
+			t.Errorf("expected shutdown to cancel retry_on_failure backoff promptly, took %v", elapsed)
+		}
+	})
 }
 
 func TestUdpLogSourcePolicy_Integration(t *testing.T) {

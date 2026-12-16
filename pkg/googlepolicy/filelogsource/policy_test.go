@@ -322,6 +322,7 @@ func TestPolicy_Evaluate(t *testing.T) {
 	}, cfgMap["exclude"])
 	assert.Equal(t, true, cfgMap["include_file_path"])
 	assert.Equal(t, googlepolicy.StorageExtensionID.String(), cfgMap["storage"])
+	assert.Equal(t, map[string]any{"enabled": true}, cfgMap["retry_on_failure"])
 
 	// Validate error on invalid internal proto.
 	invalidPolicy := &Policy{

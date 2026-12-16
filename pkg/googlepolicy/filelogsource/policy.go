@@ -160,6 +160,10 @@ func (p *Policy) Evaluate(_ context.Context) (*confmap.Conf, error) {
 				"exclude":           slices.Clone(defaultExcludePatterns),
 				"include_file_path": true,
 				"storage":           googlepolicy.StorageExtensionID.String(),
+				// Retry transient downstream errors (such as file_storage ENOSPC) instead of dropping batches.
+				"retry_on_failure": map[string]any{
+					"enabled": true,
+				},
 			},
 		},
 	}

@@ -48,4 +48,50 @@ for dir in $(find samples -type d); do
     fi
 done
 
+validate_example_config() {
+    local label="$1"
+    local config_path="$2"
+
+    echo "Validating $label (GOOGLE_CLOUD_PROJECT unset)"
+    if ! (unset GOOGLE_CLOUD_PROJECT; ./google-built-opentelemetry-collector/otelcol-google validate --config="$config_path"); then
+        echo "Validation failed for $label (GOOGLE_CLOUD_PROJECT unset)"
+        exit_code=1
+    fi
+
+    echo "Validating $label (GOOGLE_CLOUD_PROJECT empty)"
+    if ! GOOGLE_CLOUD_PROJECT="" ./google-built-opentelemetry-collector/otelcol-google validate --config="$config_path"; then
+        echo "Validation failed for $label (GOOGLE_CLOUD_PROJECT empty)"
+        exit_code=1
+    fi
+
+    echo "Validating $label (GOOGLE_CLOUD_PROJECT set)"
+    if ! GOOGLE_CLOUD_PROJECT=test-project ./google-built-opentelemetry-collector/otelcol-google validate --config="$config_path"; then
+        echo "Validation failed for $label (GOOGLE_CLOUD_PROJECT set)"
+        exit_code=1
+    fi
+}
+
+example_config="google-built-opentelemetry-collector/docs/examples/configuration/config-standard.yaml"
+validate_example_config "$example_config" "$example_config"
+
+cos_example="google-built-opentelemetry-collector/docs/examples/deployment/cos/cloud-init-config-example.yaml"
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+cos_extracted="$tmp_dir/cloud-init-config.yaml"
+awk '
+    /^  content: \|$/ { in_content=1; next }
+    in_content {
+        if (/^    /) { sub(/^    /, ""); print }
+        else if (/^$/) { print }
+        else { exit }
+    }
+' "$cos_example" > "$cos_extracted"
+
+if [ ! -s "$cos_extracted" ]; then
+    echo "Failed to extract collector config from $cos_example"
+    exit_code=1
+else
+    validate_example_config "$cos_example" "$cos_extracted"
+fi
+
 exit $exit_code

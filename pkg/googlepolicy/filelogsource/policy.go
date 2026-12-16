@@ -37,16 +37,22 @@ const (
 
 var receiverID = component.MustNewIDWithName("filelog", "googlecontrolplane")
 
-// defaultExcludePatterns contains the built-in exclude patterns for compressed binary archives.
+// defaultExcludePatterns contains the built-in case-insensitive exclude patterns
+// for compressed and tar binary archives.
 var defaultExcludePatterns = []string{
-	"**/*.gz",
-	"**/*.bz2",
-	"**/*.xz",
-	"**/*.zst",
-	"**/*.zip",
+	"**/*.[gG][zZ]",
+	"**/*.[bB][zZ]2",
+	"**/*.[xX][zZ]",
+	"**/*.[zZ][sS][tT]",
+	"**/*.[zZ][iI][pP]",
+	"**/*.[tT][gG][zZ]",
+	"**/*.[tT][bB][zZ]2",
+	"**/*.[tT][xX][zZ]",
+	"**/*.[tT][zZ][sS][tT]",
+	"**/*.[tT][aA][rR]",
 }
 
-// DefaultExcludePatterns returns a copy of the default exclude patterns for compressed archives.
+// DefaultExcludePatterns returns a copy of the default exclude patterns for binary archives.
 func DefaultExcludePatterns() []string {
 	return slices.Clone(defaultExcludePatterns)
 }

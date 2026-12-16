@@ -3853,6 +3853,191 @@ func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
 	})
 }
 
+func TestFileLogSourcePolicy_ExcludesArchives_Integration(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+	tempDir := t.TempDir()
+
+	logsDir := filepath.Join(tempDir, "logs")
+	if err := os.MkdirAll(logsDir, 0755); err != nil {
+		t.Fatalf("failed to create logs directory: %v", err)
+	}
+
+	// Pre-create init.log before starting the collector so observing an appended line
+	// proves the initial start_at=end scan finished before new test files are written.
+	initLogPath := filepath.Join(logsDir, "init.log")
+	if err := os.WriteFile(initLogPath, nil, 0644); err != nil {
+		t.Fatalf("failed to create init log: %v", err)
+	}
+
+	policiesDir := filepath.Join(tempDir, "policies")
+	if err := os.MkdirAll(policiesDir, 0755); err != nil {
+		t.Fatalf("failed to create policies directory: %v", err)
+	}
+
+	policyContent := fmt.Sprintf(`{
+  "type": "file_log_source",
+  "id": "archive-exclude-filelog-source",
+  "included_paths": [%q]
+}`, filepath.ToSlash(filepath.Join(logsDir, "**", "*")))
+	if err := os.WriteFile(filepath.Join(policiesDir, "01-filelog.json"), []byte(policyContent), 0644); err != nil {
+		t.Fatalf("failed to write filelog source policy: %v", err)
+	}
+
+	h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+
+	collectBodiesAndPaths := func() (map[string]bool, []string) {
+		bodies := make(map[string]bool)
+		var paths []string
+		for _, ld := range h.selfMockSrv.CollectedLogs() {
+			for i := 0; i < ld.ResourceLogs().Len(); i++ {
+				rl := ld.ResourceLogs().At(i)
+				for j := 0; j < rl.ScopeLogs().Len(); j++ {
+					sl := rl.ScopeLogs().At(j)
+					for k := 0; k < sl.LogRecords().Len(); k++ {
+						lr := sl.LogRecords().At(k)
+						bodies[lr.Body().Str()] = true
+						if fp, ok := lr.Attributes().Get("log.file.path"); ok {
+							paths = append(paths, filepath.Clean(fp.Str()))
+						}
+					}
+				}
+			}
+		}
+		return bodies, paths
+	}
+
+	const readyMsg = "filelog-watcher-ready"
+	appendReady := func() {
+		f, err := os.OpenFile(initLogPath, os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			t.Fatalf("failed to open init log: %v", err)
+		}
+		if _, err := f.WriteString(readyMsg + "\n"); err != nil {
+			_ = f.Close()
+			t.Fatalf("failed to write init log: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("failed to close init log: %v", err)
+		}
+	}
+
+	ready := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		bodies, _ := collectBodiesAndPaths()
+		if bodies[readyMsg] {
+			ready = true
+			break
+		}
+		appendReady()
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !ready {
+		h.col.shutdown(t)
+		t.Fatalf("timed out waiting for filelog watcher readiness.\ncollector logs:\n%s", h.col.logs())
+	}
+
+	writeRelFile := func(rel, line string) string {
+		full := filepath.Join(logsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("failed to mkdir for %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(line+"\n"), 0644); err != nil {
+			t.Fatalf("failed to write %s: %v", rel, err)
+		}
+		return filepath.Clean(full)
+	}
+
+	// Distinct file stems avoid collisions on case-insensitive filesystems.
+	excludedFiles := []string{
+		"lower.gz", "lower.tar.gz", "lower.bz2", "lower.xz", "lower.zst", "lower.zip",
+		"lower.tgz", "lower.tbz2", "lower.txz", "lower.tzst", "lower.tar",
+		"upper.GZ", "upper.TAR.GZ", "upper.BZ2", "upper.XZ", "upper.ZST", "upper.ZIP",
+		"upper.TGZ", "upper.TBZ2", "upper.TXZ", "upper.TZST", "upper.TAR",
+		"mixed.Gz", "mixed.Bz2", "mixed.Xz", "mixed.Zst", "mixed.Zip",
+		"mixed.Tgz", "mixed.TbZ2", "mixed.TxZ", "mixed.TzSt", "mixed.TaR",
+		"nested/deep/archive.TGZ",
+		"nested/deep/archive.tar",
+		"nested/deep/archive.Gz",
+		"nested/app[1]/bracket.TGZ",
+	}
+	excludedPaths := make(map[string]bool, len(excludedFiles))
+	excludedBodies := make(map[string]bool, len(excludedFiles))
+	for _, rel := range excludedFiles {
+		body := "excluded:" + rel
+		excludedPaths[writeRelFile(rel, body)] = true
+		excludedBodies[body] = true
+	}
+
+	allowedFiles := []string{
+		"ok.log",
+		"app.gz.log",
+		"app.TAR.txt",
+		"appgz",
+		"apptar",
+		"app.gzip",
+		"dir.gz/inside.log",
+		"dir.TAR/inside.log",
+		"nested/deep/sub.log",
+	}
+	expectedBodies := make(map[string]string, len(allowedFiles))
+	for _, rel := range allowedFiles {
+		body := "allowed:" + rel
+		writeRelFile(rel, body)
+		expectedBodies[rel] = body
+	}
+
+	allAllowedSeen := func(bodies map[string]bool) bool {
+		for _, body := range expectedBodies {
+			if !bodies[body] {
+				return false
+			}
+		}
+		return true
+	}
+
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		bodies, _ := collectBodiesAndPaths()
+		if allAllowedSeen(bodies) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// Write a trailing sentinel after allowed files are observed to ensure at least one
+	// additional full poll cycle finishes while all excluded files are present.
+	const sentinelBody = "allowed:sentinel"
+	writeRelFile("sentinel.log", sentinelBody)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		bodies, _ := collectBodiesAndPaths()
+		if bodies[sentinelBody] {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	h.col.shutdown(t)
+
+	bodies, paths := collectBodiesAndPaths()
+	for rel, body := range expectedBodies {
+		if !bodies[body] {
+			t.Errorf("expected allowed file %q (body %q) to be ingested", rel, body)
+		}
+	}
+	if !bodies[sentinelBody] {
+		t.Errorf("expected sentinel file (body %q) to be ingested", sentinelBody)
+	}
+	for _, p := range paths {
+		if excludedPaths[p] {
+			t.Errorf("expected archive file %q to be excluded, but it was ingested", p)
+		}
+	}
+	for body := range excludedBodies {
+		if bodies[body] {
+			t.Errorf("expected archive body %q to be excluded, but it was ingested", body)
+		}
+	}
+}
+
 func TestUdpLogSourcePolicy_Integration(t *testing.T) {
 	otelcolBin := resolveOtelcolBinary(t)
 

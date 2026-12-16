@@ -144,12 +144,21 @@ func NewPolicyFromProto(pb *policyv1.TraceTransformPolicy) (*Policy, error) {
 		}
 	}
 
-	var redactions []compiledAction
+	var (
+		redactions     []compiledAction
+		unsupportedErr error
+	)
 	if len(pb.GetRedactions()) > 0 {
 		redactions = make([]compiledAction, 0, len(pb.GetRedactions()))
 		for i, op := range pb.GetRedactions() {
 			crd, err := compileRedact(op)
 			if err != nil {
+				if errors.Is(err, googlepolicy.ErrPolicyUnsupportedRegex) {
+					if unsupportedErr == nil {
+						unsupportedErr = fmt.Errorf("redactions[%d]: %w", i, err)
+					}
+					continue
+				}
 				return nil, fmt.Errorf("redactions[%d]: %w", i, err)
 			}
 			redactions = append(redactions, crd)
@@ -166,6 +175,9 @@ func NewPolicyFromProto(pb *policyv1.TraceTransformPolicy) (*Policy, error) {
 			return nil, fmt.Errorf("matcher[%d]: %w", i, err)
 		}
 		matchers = append(matchers, cm)
+	}
+	if unsupportedErr != nil {
+		return nil, unsupportedErr
 	}
 
 	return &Policy{
@@ -554,12 +566,19 @@ func compileRedact(a *policyv1.TraceRedaction) (compiledAction, error) {
 		return nil, fmt.Errorf("%w: %T", ErrUnsupportedAction, m)
 	}
 	redactStr, err := matcher.CompileStringRedactor(regex, replacement)
+	var unsupportedErr error
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, matcher.ErrUnsupportedRE2Syntax) {
+			return nil, err
+		}
+		unsupportedErr = fmt.Errorf("%w: %w", googlepolicy.ErrPolicyUnsupportedRegex, err)
 	}
 
 	switch {
 	case isSpanAttr:
+		if unsupportedErr != nil {
+			return nil, unsupportedErr
+		}
 		return func(ctx googlepolicy.TraceContext) bool {
 			if ctx.Span == (ptrace.Span{}) {
 				return false
@@ -572,7 +591,14 @@ func compileRedact(a *policyv1.TraceRedaction) (compiledAction, error) {
 		}, nil
 
 	case isRecordField:
-		return compileRecordFieldRedact(recordField, redactStr)
+		action, recErr := compileRecordFieldRedact(recordField, redactStr)
+		if recErr != nil {
+			return nil, recErr
+		}
+		if unsupportedErr != nil {
+			return nil, unsupportedErr
+		}
+		return action, nil
 
 	default:
 		return nil, ErrMissingTarget

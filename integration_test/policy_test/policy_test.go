@@ -3652,13 +3652,13 @@ func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to resolve config: %v", err)
 		}
-		sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+		sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 		if err != nil {
-			t.Fatalf("failed to extract filelog/googlecontrolplane config: %v", err)
+			t.Fatalf("failed to extract file_log/googlecontrolplane config: %v", err)
 		}
 		cfg := filelogreceiver.NewFactory().CreateDefaultConfig().(*filelogreceiver.FileLogConfig)
 		if err := sub.Unmarshal(cfg); err != nil {
-			t.Fatalf("failed to unmarshal filelog/googlecontrolplane config: %v", err)
+			t.Fatalf("failed to unmarshal file_log/googlecontrolplane config: %v", err)
 		}
 		return cfg
 	}
@@ -3681,7 +3681,7 @@ func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
 		overrideCfg := resolveFileLogConfig(
 			t,
 			policyURI,
-			"yaml:receivers::filelog/googlecontrolplane::retry_on_failure::enabled: false",
+			"yaml:receivers::file_log/googlecontrolplane::retry_on_failure::enabled: false",
 		)
 		if overrideCfg.RetryOnFailure.Enabled {
 			t.Fatalf("expected yaml override to set retry_on_failure.enabled=false, got true")

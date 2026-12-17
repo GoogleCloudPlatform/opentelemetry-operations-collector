@@ -49,6 +49,9 @@ func TestPolicySets(t *testing.T) {
 				resetGlobals()
 			})
 			t.Setenv("FLEET_ID", "1234")
+			if entry.Name() == "journald_source" {
+				ensureJournalctlInPath(t)
+			}
 
 			policiesDir := filepath.Join(testdataDir, entry.Name(), "policies")
 			require.DirExists(t, policiesDir)

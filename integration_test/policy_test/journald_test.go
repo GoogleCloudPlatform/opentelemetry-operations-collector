@@ -16,6 +16,10 @@ package policy_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
@@ -53,8 +57,27 @@ func (*stanzaSinkOperator) GetOutputIDs() []string              { return nil }
 func (*stanzaSinkOperator) SetOutputs([]operator.Operator) error { return nil }
 func (*stanzaSinkOperator) SetOutputIDs([]string)               {}
 
+func ensureJournalctlInPath(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("journalctl"); err == nil {
+		return
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("failed to write stub journalctl: %v", err)
+	}
+	if existing := os.Getenv("PATH"); existing != "" {
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+existing)
+	} else {
+		t.Setenv("PATH", dir)
+	}
+}
+
 func TestJournaldSourcePolicy_ReceiverConfigAndOperators(t *testing.T) {
-	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("journald receiver config is only emitted on Linux")
+	}
+	ensureJournalctlInPath(t)
 
 	ctx := context.Background()
 	pol, err := journaldsource.NewPolicyFromProto(&policyv1.JournaldSourcePolicy{

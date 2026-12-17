@@ -1,0 +1,211 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Apache HTTP Server -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY Apache telemetry, matching the Ops Agent's Apache receivers:
+#   Logs    -> Cloud Logging:    apache_access, apache_error
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/apache.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google". Let it read the Apache logs:
+#        Debian/Ubuntu: sudo usermod -a -G adm otelcol-google
+#   2. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+#   3. Apache mod_status must answer on localhost:
+#        curl "http://127.0.0.1/server-status?auto"
+
+extensions:
+  # Remembers how far each log file was read and keeps unsent data across restarts.
+  file_storage:
+    directory: /var/lib/otelcol-google
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/apache_access:
+    include:                          # CHANGE ME if your access log is elsewhere
+      - /var/log/apache2/access.log   # Debian / Ubuntu
+      - /var/log/apache2/access_log   # RHEL / CentOS
+      - /var/log/httpd/access_log     # SLES
+    start_at: beginning               # safe because file_storage remembers the position
+    storage: file_storage
+    include_file_name: false          # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: regex_parser            # Apache "common" / "combined" access log format
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<http_request_remoteIp>[^ ]*) (?P<host>[^ ]*) (?P<user>[^ ]*) \[(?P<time>[^\]]*)\] "(?P<http_request_requestMethod>\S+)(?: +(?P<http_request_requestUrl>[^"]*?)(?: +(?P<http_request_protocol>\S+))?)?" (?P<http_request_status>[^ ]*) (?P<http_request_responseSize>[^ ]*)(?: "(?P<http_request_referer>[^"]*)" "(?P<http_request_userAgent>[^"]*)")?(?: "(?P<gzip_ratio>[^"]*)")?$'
+        timestamp:
+          parse_from: body.time
+          layout: '%d/%b/%Y:%H:%M:%S %z'
+
+  file_log/apache_error:
+    include:                          # CHANGE ME if your error log is elsewhere
+      - /var/log/apache2/error.log    # Debian / Ubuntu
+      - /var/log/apache2/error_log    # RHEL / CentOS
+      - /var/log/httpd/error_log      # SLES
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false
+    preserve_leading_whitespaces: true
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: regex_parser            # Apache 2.2 / 2.4 error log format
+        parse_from: body
+        parse_to: body
+        regex: '^\[(?P<time>[^\]]+)\] \[(?:(?P<module>\w+):)?(?P<level>[\w\d]+)\](?: \[pid (?P<pid>\d+)(?::tid (?P<tid>[0-9]+))?\])?(?: (?P<errorCode>[^\[:]*):?)?(?: \[client (?P<client>[^\]]*)\])? (?P<message>.*)$'
+        timestamp:
+          parse_from: body.time
+          layout: '%a %b %d %H:%M:%S.%L %Y'
+
+  # ------------------------------------------------------------- Metrics ----
+  apache:
+    endpoint: http://127.0.0.1:80/server-status?auto   # CHANGE ME if mod_status uses another URL
+    collection_interval: 60s
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]          # system: OS hostname (as the Ops Agent), gcp: this VM (gce_instance)
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/apache_access:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]       # only lines that matched the regex
+        statements:
+          # Drop fields that are not in the line (the regex leaves them empty).
+          - delete_key(body, "http_request_requestUrl") where body["http_request_requestUrl"] == ""
+          - delete_key(body, "http_request_protocol") where body["http_request_protocol"] == ""
+          - delete_key(body, "http_request_referer") where body["http_request_referer"] == ""
+          - delete_key(body, "http_request_userAgent") where body["http_request_userAgent"] == ""
+          - delete_key(body, "gzip_ratio") where body["gzip_ratio"] == ""
+          # Apache writes "-" when a value is missing: drop those fields too.
+          - delete_key(body, "host") where body["host"] == "-"
+          - delete_key(body, "user") where body["user"] == "-"
+          - delete_key(body, "gzip_ratio") where body["gzip_ratio"] == "-"
+          - delete_key(body, "http_request_referer") where body["http_request_referer"] == "-"
+          # Build Cloud Logging's httpRequest field.
+          - set(attributes["gcp.http_request"]["remoteIp"], body["http_request_remoteIp"]) where body["http_request_remoteIp"] != nil
+          - set(attributes["gcp.http_request"]["requestMethod"], body["http_request_requestMethod"]) where body["http_request_requestMethod"] != nil
+          - set(attributes["gcp.http_request"]["requestUrl"], body["http_request_requestUrl"]) where body["http_request_requestUrl"] != nil
+          - set(attributes["gcp.http_request"]["protocol"], body["http_request_protocol"]) where body["http_request_protocol"] != nil
+          - set(attributes["gcp.http_request"]["status"], Int(body["http_request_status"])) where Int(body["http_request_status"]) != nil
+          - set(attributes["gcp.http_request"]["responseSize"], body["http_request_responseSize"]) where body["http_request_responseSize"] != nil
+          - set(attributes["gcp.http_request"]["referer"], body["http_request_referer"]) where body["http_request_referer"] != nil
+          - set(attributes["gcp.http_request"]["userAgent"], body["http_request_userAgent"]) where body["http_request_userAgent"] != nil
+          - delete_matching_keys(body, "^http_request_")
+          - delete_key(body, "time")
+      - context: log                   # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          # Same log name and labels as the Ops Agent.
+          - set(attributes["gcp.log_name"], "apache_access")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/apache_access")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  transform/apache_error:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]       # only lines that matched the regex
+        statements:
+          # Drop fields that are not in the line (the regex leaves them empty).
+          - delete_key(body, "module") where body["module"] == ""
+          - delete_key(body, "pid") where body["pid"] == ""
+          - delete_key(body, "tid") where body["tid"] == ""
+          - delete_key(body, "errorCode") where body["errorCode"] == ""
+          - delete_key(body, "client") where body["client"] == ""
+          - set(body["pid"], Int(body["pid"])) where body["pid"] != nil
+          - set(body["tid"], Int(body["tid"])) where body["tid"] != nil
+          - delete_key(body, "time")
+          # Map Apache levels to Cloud Logging severity (same mapping as the Ops Agent).
+          - set(severity_text, "EMERGENCY") where body["level"] == "emerg"
+          - set(severity_text, "ALERT") where body["level"] == "alert"
+          - set(severity_text, "CRITICAL") where body["level"] == "crit"
+          - set(severity_text, "ERROR") where body["level"] == "error"
+          - set(severity_text, "WARNING") where body["level"] == "warn"
+          - set(severity_text, "NOTICE") where body["level"] == "notice"
+          - set(severity_text, "INFO") where body["level"] == "info"
+          - set(severity_text, "DEBUG") where body["level"] == "debug"
+          - set(severity_text, "DEBUG") where IsMatch(body["level"], "^trace[1-8]$")
+      - context: log                   # every line, parsed or not
+        statements:
+          - 'set(body, {"message": body}) where not IsMap(body)'
+          # Same log name and labels as the Ops Agent.
+          - set(attributes["gcp.log_name"], "apache_error")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/apache_error")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  filter/apache_metrics:
+    metrics:
+      exclude:
+        match_type: strict
+        metric_names: [apache.uptime]   # the Ops Agent does not send this metric
+  metric_start_time/apache_metrics:
+    strategy: subtract_initial_point
+  transform/apache_metrics:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["server_name"], resource.attributes["apache.server.name"]) where resource.attributes["apache.server.name"] != nil
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/apache")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: apache          # each entry sets its own name above
+    metric:
+      instrumentation_library_labels: true   # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage             # keeps unsent data across restarts
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/apache_access:
+      receivers: [file_log/apache_access]
+      processors: [memory_limiter, resource_detection, transform/apache_access, batch]
+      exporters: [googlecloud]
+    logs/apache_error:
+      receivers: [file_log/apache_error]
+      processors: [memory_limiter, resource_detection, transform/apache_error, batch]
+      exporters: [googlecloud]
+    metrics/apache:
+      receivers: [apache]
+      processors: [memory_limiter, filter/apache_metrics, metric_start_time/apache_metrics, transform/apache_metrics, resource_detection, batch]
+      exporters: [googlecloud]

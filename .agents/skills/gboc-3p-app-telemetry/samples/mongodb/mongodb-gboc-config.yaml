@@ -1,0 +1,186 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# MongoDB 4.4+ -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY MongoDB telemetry, matching the Ops Agent's MongoDB receivers:
+#   Logs    -> Cloud Logging:    mongodb
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/mongodb.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Before starting GBOC on the VM:
+#   1. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Let it read the MongoDB log
+#      (MongoDB creates it readable only by the mongodb user), also after log rotation:
+#        sudo setfacl -m u:otelcol-google:rx /var/log/mongodb
+#        sudo setfacl -d -m u:otelcol-google:r /var/log/mongodb
+#        sudo setfacl -m u:otelcol-google:r /var/log/mongodb/mongod.log
+#   2. Create a MongoDB user for the metrics (clusterMonitor role, as in the Ops Agent docs):
+#        use admin
+#        db.createUser({user: "otel", pwd: "<password>", roles: [{role: "clusterMonitor", db: "admin"}]})
+#      and put the password in /etc/otelcol-google/otelcol-google.conf as  MONGODB_PASSWORD=<password>
+#   3. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol-google/mongodb
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/mongodb:
+    include:
+      - /var/log/mongodb/mongod.log*    # CHANGE ME if systemLog.path is elsewhere
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false            # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true  # keep lines exactly as written (like the Ops Agent)
+    preserve_trailing_whitespaces: true
+    operators:
+      - type: router                    # MongoDB 4.4+ writes JSON; older versions write text
+        routes:
+          - output: mongodb_json
+            expr: 'body matches "^\\s*\\{"'
+          - output: mongodb_text
+            expr: 'body matches "^\\d{4}-\\d{2}-\\d{2}T"'
+        default: mongodb_unparsed
+      - type: json_parser
+        id: mongodb_json
+        parse_from: body
+        parse_to: body
+        timestamp:
+          parse_from: body.t.$date
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+        output: mongodb_done
+      - type: regex_parser
+        id: mongodb_text
+        parse_from: body
+        parse_to: body
+        regex: '^(?P<timestamp>[^ ]*)\s+(?P<s>\w)\s+(?P<component>[^ ]+)\s+\[(?P<context>[^\]]+)]\s+(?P<message>.*?) *(?P<ms>(\d+))?(:?ms)?$'
+        timestamp:
+          parse_from: body.timestamp
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+        output: mongodb_done
+      - type: move                      # any other line: keep its text in jsonPayload.message
+        id: mongodb_unparsed
+        from: body
+        to: body.message
+        output: mongodb_done
+      - type: noop
+        id: mongodb_done
+
+  # ------------------------------------------------------------- Metrics ----
+  mongodb:
+    hosts:
+      - endpoint: localhost:27017       # CHANGE ME if MongoDB listens elsewhere
+    username: otel                      # CHANGE ME: the user from step 2
+    password: ${env:MONGODB_PASSWORD}
+    collection_interval: 60s
+    tls:
+      insecure: true                    # CHANGE ME if MongoDB uses TLS
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+  resource_detection:
+    detectors: [system, gcp]            # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+  batch: {}
+
+  transform/mongodb_logs:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]
+        statements:
+          - set(body["id"], Int(body["id"])) where body["id"] != nil
+          # WiredTiger messages carry the real message in attr.message
+          - set(body["msg"], body["attr"]["message"]) where body["attr"] != nil and body["attr"]["message"] != nil
+          - delete_key(body["attr"], "message") where body["attr"] != nil and body["attr"]["message"] != nil
+          # same field names as the Ops Agent
+          - set(body["component"], body["c"]) where body["c"] != nil
+          - delete_key(body, "c")
+          - set(body["context"], body["ctx"]) where body["ctx"] != nil
+          - delete_key(body, "ctx")
+          - set(body["message"], body["msg"]) where body["msg"] != nil
+          - delete_key(body, "msg")
+          - set(body["attributes"], body["attr"]) where body["attr"] != nil
+          - delete_key(body, "attr")
+          - delete_key(body, "attributes") where body["attributes"] != nil and Len(body["attributes"]) == 0
+          - delete_key(body, "ms") where body["ms"] == ""
+          # MongoDB severity letter -> Cloud Logging severity (same mapping as the Ops Agent)
+          - set(severity_text, "DEBUG") where body["s"] != nil and IsMatch(body["s"], "^D[1-5]?$")
+          - set(severity_text, "INFO") where body["s"] == "I"
+          - set(severity_text, "ERROR") where body["s"] == "E"
+          - set(severity_text, "FATAL") where body["s"] == "F"
+          - set(severity_text, "WARNING") where body["s"] == "W"
+          - set(severity_number, 0) where severity_text != ""
+          - set(body["severity"], body["s"]) where body["s"] != nil
+          - delete_key(body, "s")
+          - delete_key(body, "t")
+          - delete_key(body, "timestamp")
+      - context: log                    # every line, parsed or not
+        statements:
+          - set(attributes["gcp.log_name"], "mongodb")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/mongodb")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  metric_start_time/mongodb_metrics:
+    strategy: subtract_initial_point
+  transform/mongodb_metrics:
+    metric_statements:
+      - context: datapoint              # newer receiver calls the label db.namespace; the Ops Agent calls it database
+        statements:
+          - set(attributes["database"], attributes["db.namespace"]) where attributes["db.namespace"] != nil
+          - delete_key(attributes, "db.namespace")
+          - set(attributes["database"], attributes["db_namespace"]) where attributes["db_namespace"] != nil
+          - delete_key(attributes, "db_namespace")
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/mongodb")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: mongodb
+    metric:
+      instrumentation_library_labels: true   # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/mongodb:
+      receivers: [file_log/mongodb]
+      processors: [memory_limiter, resource_detection, transform/mongodb_logs, batch]
+      exporters: [googlecloud]
+    metrics/mongodb:
+      receivers: [mongodb]
+      processors: [memory_limiter, metric_start_time/mongodb_metrics, transform/mongodb_metrics, resource_detection, batch]
+      exporters: [googlecloud]

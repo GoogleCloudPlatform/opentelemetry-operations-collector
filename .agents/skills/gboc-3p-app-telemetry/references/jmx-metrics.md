@@ -12,9 +12,11 @@ receiver in GBOC:
 application JVM --JMX--> opentelemetry-jmx-scraper.jar --OTLP gRPC (loopback)--> otelcol-google --> Cloud Monitoring
 ```
 
-Only Cassandra with JVM metrics (`cassandra,jvm`, `legacy` definitions) was
-validated. Treat any other target system as untested until you have compared it
-with an Ops Agent baseline.
+Two target systems were validated, both with the `legacy` definitions:
+Cassandra with JVM metrics (`cassandra,jvm`), which the setup below walks
+through, and Tomcat with JVM metrics (`tomcat,jvm`), described under
+"Observed in the Tomcat validation". Treat any other target system as untested
+until you have compared it with an Ops Agent baseline.
 
 ## Prerequisites
 
@@ -146,6 +148,24 @@ Cassandra 4.0 on Java 11, PR #659 collector build (0.160.0), scraper v1.63.0.
 Values were sampled at different times under the two agents, so they are
 comparable, not equal.
 
+## Observed in the Tomcat validation
+
+Tomcat 10.1.60 on OpenJDK 17 (Debian 12), PR #659 collector build (0.160.0).
+The files are in [../samples/tomcat/](../samples/tomcat/):
+`tomcat-gboc-config.yaml`, `jmx-scraper-tomcat.env` and
+`otel-jmx-scraper-tomcat.service`. Tomcat's JMX port in that setup is 8050.
+
+| Item | Observed |
+| --- | --- |
+| Metric types | 23 (7 `tomcat.*`, 16 `jvm.*`); none missing, none extra |
+| Kinds, value types, labels | Same as the Ops Agent for all 23, with the `tomcat.sessions` change below |
+| `tomcat.sessions` | The scraper reports one INT64 value per web app, with a `context` label. The Ops Agent reports one DOUBLE value without labels. Casting the value alone leaves the `context` label (22 of 23 types matched). The sample sums across `context` and converts the type with `metrics_transform` (`aggregate_labels`, then `toggle_scalar_data_type`) |
+| Scraper versions | 1.62.1-alpha in the full logs and metrics comparison (settings in a properties file); 1.63.0-alpha in a metrics-only check with the 0600 environment file, loopback JMX and the hardened unit |
+| Unit hardening | `systemd-analyze security` exposure 8.3 with four basic directives, 2.9 with the directives in the sample unit; all 23 metric types still arrived |
+
+The combined setup in `samples/tomcat/` (logs, environment file and hardened
+unit together) has not been re-run end to end in its packaged form.
+
 ## Known behaviour
 
 -   **Rate spike when the scraper starts.** After the cutover and after a
@@ -174,8 +194,8 @@ General limits (restarts, reboots, outages) are in
 to this path:
 
 -   JMX authentication or TLS (`OTEL_JMX_USERNAME` / `OTEL_JMX_PASSWORD`).
--   Target systems other than `cassandra,jvm`, and definitions other than
-    `legacy`.
+-   Target systems other than `cassandra,jvm` and `tomcat,jvm`, and
+    definitions other than `legacy`.
 -   Scraper export retry while the collector is down.
 -   Non-zero latency and error counters (the test node was idle).
 -   A project where the metric descriptors do not already exist.

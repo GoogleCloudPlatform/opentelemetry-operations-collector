@@ -127,7 +127,7 @@ func CloudRegionFallbackStatement(region string) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		`set(attributes["cloud.region"], %s) where attributes["cloud.region"] == nil and attributes["cloud.availability_zone"] == nil and attributes["location"] == nil`,
+		`set(resource.attributes["cloud.region"], %s) where resource.attributes["cloud.region"] == nil and resource.attributes["cloud.availability_zone"] == nil and resource.attributes["location"] == nil`,
 		strconv.Quote(region),
 	)
 }
@@ -137,4 +137,4 @@ func CloudRegionFallbackStatement(region string) string {
 // OTEL_RESOURCE_ATTRIBUTES (as a temporary mechanism until a resource policy
 // exists) remain only on canonical workload logs and do not affect collector
 // self-observability or canonical workload metrics and traces.
-const DeleteTelemetryTypeStatement = `delete_key(attributes, "gcp.telemetry_type")`
+const DeleteTelemetryTypeStatement = `delete_key(resource.attributes, "gcp.telemetry_type")`

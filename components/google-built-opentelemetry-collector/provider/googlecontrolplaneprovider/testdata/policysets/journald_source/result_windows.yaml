@@ -1,7 +1,7 @@
 exporters:
     otlp_grpc/default_gcp_destination:
         auth:
-            authenticator: googleclientauth/default_gcp_destination
+            authenticator: google_client_auth/default_gcp_destination
         balancer_name: pick_first
         compression: gzip
         endpoint: telemetry.googleapis.com:443
@@ -20,7 +20,7 @@ extensions:
     file_storage/googlecontrolplane:
         create_directory: true
         directory: C:\ProgramData\Google\OpenTelemetry Collector\storage
-    googleclientauth/default_gcp_destination:
+    google_client_auth/default_gcp_destination:
         project: ""
         quota_project: ""
         scopes:
@@ -131,7 +131,7 @@ processors:
         num_consumers: 1
         queue_size: 10
         sizer: requests
-    resourcedetection/default_self_metrics:
+    resource_detection/default_self_metrics:
         detectors:
             - env
             - gcp
@@ -144,7 +144,7 @@ processors:
                 os.type:
                     enabled: false
         timeout: 10s
-    resourcedetection/googlecontrolplane:
+    resource_detection/googlecontrolplane:
         detectors:
             - env
             - gcp
@@ -175,34 +175,34 @@ processors:
         log_statements:
             - context: resource
               statements:
-                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
-                - delete_key(attributes, "gcp.telemetry_type")
+                - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
+                - delete_key(resource.attributes, "gcp.telemetry_type")
         metric_statements:
             - context: resource
               statements:
-                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
-                - delete_key(attributes, "gcp.telemetry_type")
+                - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
+                - delete_key(resource.attributes, "gcp.telemetry_type")
             - context: datapoint
               statements:
-                - set(attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil
-                - set(attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil
-                - set(attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil
+                - set(datapoint.attributes["gcp.fleet_id"], resource.attributes["gcp.fleet_id"]) where resource.attributes["gcp.fleet_id"] != nil
+                - set(datapoint.attributes["service.instance.id"], resource.attributes["service.instance.id"]) where resource.attributes["service.instance.id"] != nil
+                - set(datapoint.attributes["service.version"], resource.attributes["service.version"]) where resource.attributes["service.version"] != nil
     transform/googlecontrolplane:
         error_mode: ignore
         log_statements:
             - context: resource
               statements:
-                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
+                - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
         metric_statements:
             - context: resource
               statements:
-                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
-                - delete_key(attributes, "gcp.telemetry_type")
+                - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
+                - delete_key(resource.attributes, "gcp.telemetry_type")
         trace_statements:
             - context: resource
               statements:
-                - set(attributes["gcp.project_id"], attributes["cloud.account.id"]) where attributes["gcp.project_id"] == nil and attributes["cloud.account.id"] != nil
-                - delete_key(attributes, "gcp.telemetry_type")
+                - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
+                - delete_key(resource.attributes, "gcp.telemetry_type")
 receivers:
     journald/googlecontrolplane:
         convert_message_bytes: false
@@ -242,7 +242,7 @@ receivers:
                 transport: tcp
 service:
     extensions:
-        - googleclientauth/default_gcp_destination
+        - google_client_auth/default_gcp_destination
         - googlecontrolplane
         - file_storage/googlecontrolplane
     pipelines:
@@ -250,7 +250,7 @@ service:
             exporters:
                 - otlp_grpc/default_gcp_destination
             processors:
-                - resourcedetection/default_self_metrics
+                - resource_detection/default_self_metrics
                 - transform/default_self_metrics
                 - queue_batch/default_gcp_destination_batch_logs_default_self_metrics
                 - queue_batch/default_gcp_destination_split_logs
@@ -260,7 +260,7 @@ service:
             exporters:
                 - otlp_grpc/default_gcp_destination
             processors:
-                - resourcedetection/googlecontrolplane
+                - resource_detection/googlecontrolplane
                 - transform/googlecontrolplane
                 - googlepolicy
                 - queue_batch/default_gcp_destination_batch_logs
@@ -272,7 +272,7 @@ service:
             exporters:
                 - otlp_grpc/default_gcp_destination
             processors:
-                - resourcedetection/default_self_metrics
+                - resource_detection/default_self_metrics
                 - transform/default_self_metrics
                 - filter/default_self_metrics
                 - queue_batch/default_gcp_destination_batch_metrics
@@ -283,7 +283,7 @@ service:
             exporters:
                 - otlp_grpc/default_gcp_destination
             processors:
-                - resourcedetection/googlecontrolplane
+                - resource_detection/googlecontrolplane
                 - transform/googlecontrolplane
                 - googlepolicy
                 - queue_batch/default_gcp_destination_batch_metrics
@@ -294,7 +294,7 @@ service:
             exporters:
                 - otlp_grpc/default_gcp_destination
             processors:
-                - resourcedetection/googlecontrolplane
+                - resource_detection/googlecontrolplane
                 - transform/googlecontrolplane
                 - googlepolicy
                 - queue_batch/default_gcp_destination_batch_traces

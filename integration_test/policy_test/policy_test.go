@@ -642,7 +642,7 @@ func (p *resourceDetectionLogsProcessor) ConsumeLogs(ctx context.Context, ld plo
 
 func newResourceDetectionProcessorFactory() processor.Factory {
 	return processor.NewFactory(
-		component.MustNewType("resourcedetection"),
+		component.MustNewType("resource_detection"),
 		func() component.Config { return &resourceDetectionConfig{} },
 		processor.WithTraces(func(_ context.Context, _ processor.Settings, cfg component.Config, next consumer.Traces) (processor.Traces, error) {
 			return &resourceDetectionTracesProcessor{cfg: cfg.(*resourceDetectionConfig), Traces: next}, nil
@@ -668,7 +668,7 @@ type transformProcessorConfig struct {
 	TraceStatements  []transformContextStatements `mapstructure:"trace_statements"`
 }
 
-var deleteKeyAttrRegex = regexp.MustCompile(`^delete_key\(attributes,\s*"([^"]+)"\)$`)
+var deleteKeyAttrRegex = regexp.MustCompile(`^delete_key\(resource\.attributes,\s*"([^"]+)"\)$`)
 
 func applyResourceTransformStatements(attrs pcommon.Map, groups []transformContextStatements) {
 	for _, g := range groups {
@@ -771,7 +771,7 @@ func buildTestCollectorFactories(transformFactory processor.Factory) (otelcol.Fa
 		Telemetry: otelconftelemetry.NewFactory(),
 	}
 	factories.Extensions, err = otelcol.MakeFactoryMap[extension.Factory](
-		newStubExtensionFactory("googleclientauth"),
+		newStubExtensionFactory("google_client_auth"),
 		newStubExtensionFactory("file_storage"),
 		googlecontrolplaneextension.NewFactory(),
 	)
@@ -785,7 +785,7 @@ func buildTestCollectorFactories(transformFactory processor.Factory) (otelcol.Fa
 		journaldreceiver.NewFactory(),
 		udplogreceiver.NewFactory(),
 		newStubReceiverFactory("nop"),
-		newStubReceiverFactory("hostmetrics"),
+		newStubReceiverFactory("host_metrics"),
 		iisreceiver.NewFactory(),
 	)
 	if err != nil {
@@ -3652,13 +3652,13 @@ func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to resolve config: %v", err)
 		}
-		sub, err := conf.Sub("receivers::filelog/googlecontrolplane")
+		sub, err := conf.Sub("receivers::file_log/googlecontrolplane")
 		if err != nil {
-			t.Fatalf("failed to extract filelog/googlecontrolplane config: %v", err)
+			t.Fatalf("failed to extract file_log/googlecontrolplane config: %v", err)
 		}
 		cfg := filelogreceiver.NewFactory().CreateDefaultConfig().(*filelogreceiver.FileLogConfig)
 		if err := sub.Unmarshal(cfg); err != nil {
-			t.Fatalf("failed to unmarshal filelog/googlecontrolplane config: %v", err)
+			t.Fatalf("failed to unmarshal file_log/googlecontrolplane config: %v", err)
 		}
 		return cfg
 	}
@@ -3681,7 +3681,7 @@ func TestFileLogSourcePolicy_RetryOnFailure(t *testing.T) {
 		overrideCfg := resolveFileLogConfig(
 			t,
 			policyURI,
-			"yaml:receivers::filelog/googlecontrolplane::retry_on_failure::enabled: false",
+			"yaml:receivers::file_log/googlecontrolplane::retry_on_failure::enabled: false",
 		)
 		if overrideCfg.RetryOnFailure.Enabled {
 			t.Fatalf("expected yaml override to set retry_on_failure.enabled=false, got true")

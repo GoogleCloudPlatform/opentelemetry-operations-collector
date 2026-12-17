@@ -44,7 +44,7 @@ const (
 	defaultInitialDelay = 5 * time.Second
 )
 
-var receiverID = component.MustNewIDWithName("hostmetrics", "googlecontrolplane")
+var receiverID = component.MustNewIDWithName("host_metrics", "googlecontrolplane")
 
 var (
 	// ErrNilProto is returned when a nil HostMetricsSourcePolicy protobuf is provided.

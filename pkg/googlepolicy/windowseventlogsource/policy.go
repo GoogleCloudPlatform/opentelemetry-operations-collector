@@ -38,7 +38,7 @@ import (
 // PolicyType is the registered policy type identifier for Windows Event Log source policies.
 const (
 	PolicyType   = "windows_event_log_source"
-	ReceiverType = "windowseventlog"
+	ReceiverType = "windows_event_log"
 
 	// DefaultRaw emits native Microsoft EventSchema XML strings in LogRecord.body
 	// instead of the upstream receiver's structured map representation.

@@ -84,9 +84,9 @@ func TestWorkloadResourceDetectionProcessorConfig(t *testing.T) {
 func TestCloudRegionFallbackStatement(t *testing.T) {
 	assert.Empty(t, CloudRegionFallbackStatement(""))
 	assert.Equal(t,
-		`set(attributes["cloud.region"], "us-east1") where attributes["cloud.region"] == nil and attributes["cloud.availability_zone"] == nil and attributes["location"] == nil`,
+		`set(resource.attributes["cloud.region"], "us-east1") where resource.attributes["cloud.region"] == nil and resource.attributes["cloud.availability_zone"] == nil and resource.attributes["location"] == nil`,
 		CloudRegionFallbackStatement("us-east1"))
 	// Quotes are escaped so the value stays a single OTTL string literal.
 	assert.Contains(t, CloudRegionFallbackStatement(`a"b`), `"a\"b"`)
-	assert.Equal(t, `delete_key(attributes, "gcp.telemetry_type")`, DeleteTelemetryTypeStatement)
+	assert.Equal(t, `delete_key(resource.attributes, "gcp.telemetry_type")`, DeleteTelemetryTypeStatement)
 }

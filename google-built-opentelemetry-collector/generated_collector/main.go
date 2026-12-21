@@ -24,7 +24,7 @@ func main() {
 	info := component.BuildInfo{
 		Command:     "otelcol-google",
 		Description: "OpenTelemetry Collector Built By Google",
-		Version:     "0.167.0",
+		Version:     "0.167.1-r.1",
 	}
 
 	set := otelcol.CollectorSettings{

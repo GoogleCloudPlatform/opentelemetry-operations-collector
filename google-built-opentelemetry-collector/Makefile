@@ -3,7 +3,7 @@
 DISTRIBUTION_NAME = google-built-opentelemetry-collector
 
 # Variables filled in from distro specification
-VERSION = 0.167.0
+VERSION = 0.167.1-r.1
 OTEL_VERSION = 0.167.0
 OTEL_VERSION_TAG = v$(OTEL_VERSION)
 COLLECTOR_BINARY_NAME = otelcol-google

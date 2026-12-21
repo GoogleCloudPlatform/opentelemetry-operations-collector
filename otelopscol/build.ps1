@@ -77,7 +77,7 @@ function Get-GoBin {
     if (-not (Test-Path $goBin)) {
         Write-Host "Installing Go..."
         $goZipPath = Join-Path $toolsDir "go.windows-amd64.zip"
-        $goDownloadURL = "https://go.dev/dl/go1.26.1.windows-amd64.zip"
+        $goDownloadURL = "https://go.dev/dl/go1.26.12.windows-amd64.zip"
         Invoke-WebRequest $goDownloadURL -OutFile $goZipPath
         Expand-Archive -Path $goZipPath -DestinationPath $toolsDir
         Remove-Item $goZipPath

@@ -15,6 +15,11 @@ FROM --platform=${BUILDPLATFORM} ${BUILD_CONTAINER} AS build
 {{- if .GoFIPS140Enabled }}
 ENV GOEXPERIMENT=
 {{- end }}
+RUN ACTUAL_GO_VERSION=$(/usr/local/go/bin/go env GOVERSION) && \
+    if [ "${ACTUAL_GO_VERSION}" != "go{{ .GoVersion }}" ]; then \
+        echo "ERROR: BUILD_CONTAINER Go version (${ACTUAL_GO_VERSION}) does not match spec go_version (go{{ .GoVersion }})" >&2; \
+        exit 1; \
+    fi
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list
 RUN echo 'deb https://us-apt.pkg.dev/remote/artifact-foundry-prod/debian-3p-remote-bookworm bookworm main' | tee -a  /etc/apt/sources.list.d/artifact-registry.list
 RUN apt-get update && apt-get install -y make curl{{ if .CollectorCGO }} build-essential{{ end }}

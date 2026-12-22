@@ -13,6 +13,11 @@ ARG CERT_CONTAINER="debian:bookworm"
 ARG BUILD_CONTAINER="google/cloud-sdk@sha256:cad12907540b1a43c9279503796723817e62da1f8fd3b8723755effb9d55e1e1"
 FROM --platform=${BUILDPLATFORM} ${BUILD_CONTAINER} AS build
 ENV GOEXPERIMENT=
+RUN ACTUAL_GO_VERSION=$(/usr/local/go/bin/go env GOVERSION) && \
+    if [ "${ACTUAL_GO_VERSION}" != "go1.26.12" ]; then \
+        echo "ERROR: BUILD_CONTAINER Go version (${ACTUAL_GO_VERSION}) does not match spec go_version (go1.26.12)" >&2; \
+        exit 1; \
+    fi
 RUN rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list
 RUN echo 'deb https://us-apt.pkg.dev/remote/artifact-foundry-prod/debian-3p-remote-bookworm bookworm main' | tee -a  /etc/apt/sources.list.d/artifact-registry.list
 RUN apt-get update && apt-get install -y make curl

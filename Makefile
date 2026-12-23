@@ -15,10 +15,10 @@ setup-hooks:
 	git config core.hooksPath $(CURDIR)/hooks
 
 .PHONY: precommit
-precommit: checklicense misspell lint compare-all test-distrogen test-protos test-events validate-samples
+precommit: checklicense misspell lint compare-all test-distrogen test-protos test-events validate-samples check-kokoro-build-container
 
 .PHONY: presubmit
-presubmit: checklicense misspell lint compare-all test-protos test-events
+presubmit: checklicense misspell lint compare-all test-protos test-events check-kokoro-build-container
 
 
 #######################
@@ -224,6 +224,10 @@ test-distrogen:
 .PHONY: validate-samples
 validate-samples:
 	@./internal/tools/scripts/validate_samples.sh
+
+.PHONY: check-kokoro-build-container
+check-kokoro-build-container:
+	@./internal/tools/scripts/check_kokoro_build_container.sh
 
 .PHONY: distrogen-golden-update
 distrogen-golden-update:

@@ -225,6 +225,10 @@ test-distrogen:
 validate-samples:
 	@./internal/tools/scripts/validate_samples.sh
 
+.PHONY: check-kokoro-build-container
+check-kokoro-build-container:
+	@./internal/tools/scripts/check_kokoro_build_container.sh
+
 .PHONY: distrogen-golden-update
 distrogen-golden-update:
 	@go test ./cmd/distrogen -update

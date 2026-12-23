@@ -1,0 +1,4 @@
+{
+  "type": "otlp_source",
+  "id": "otlp-primary"
+}

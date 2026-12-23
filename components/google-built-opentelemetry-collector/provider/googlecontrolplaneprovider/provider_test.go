@@ -34,6 +34,7 @@ import (
 	policyv1 "github.com/GoogleCloudPlatform/opentelemetry-operations-collector/gen/go/policy/v1"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/event"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy"
+	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/otlpsource"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/udplogsource"
 	"github.com/GoogleCloudPlatform/opentelemetry-operations-collector/pkg/googlepolicy/windowseventlogsource"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/googleclientauthextension"
@@ -45,9 +46,11 @@ import (
 	"go.opentelemetry.io/collector/confmap/confmaptest"
 	"go.opentelemetry.io/collector/extension/extensiontest"
 	"go.opentelemetry.io/collector/featuregate"
+	"go.opentelemetry.io/collector/receiver/otlpreceiver"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -3935,4 +3938,538 @@ func TestRetrieve_ActivePolicySetWithUdpLogSource_FaultIsolation(t *testing.T) {
 	assert.NotEmpty(t, recordedLogs.All())
 
 	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithoutOtlpSource_NoOtlpReceiver(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	p := createProvider()
+
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-no-otlp-source",
+		Policies:   map[string]*googlepolicy.PolicySetEntry{},
+	})
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+	for _, sig := range []string{"logs", "metrics", "traces"} {
+		assert.Equal(t, []any{"nop/googlecontrolplane"}, conf.Get("service::pipelines::"+sig+"/googlecontrolplane::receivers"))
+	}
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func withNoopEndpointProbe(t *testing.T) {
+	t.Helper()
+	orig := probeSourceEndpointsFunc
+	probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error { return nil }
+	t.Cleanup(func() { probeSourceEndpointsFunc = orig })
+}
+
+func TestRetrieve_ActivePolicySetWithOtlpSource(t *testing.T) {
+	withNoopEndpointProbe(t)
+	t.Setenv("FLEET_ID", "1234")
+	p := createProvider()
+
+	pol, err := otlpsource.NewPolicyFromProto(&policyv1.OtlpSourcePolicy{Id: "local-otlp"})
+	require.NoError(t, err)
+
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-otlp-source",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"local-otlp": {PolicyObj: pol},
+		},
+	})
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	const recID = otlpsource.ReceiverType + "/googlecontrolplane"
+	require.True(t, conf.IsSet("receivers::"+recID))
+
+	sub, err := conf.Sub("receivers::" + recID)
+	require.NoError(t, err)
+	recCfg := otlpreceiver.NewFactory().CreateDefaultConfig().(*otlpreceiver.Config)
+	require.NoError(t, sub.Unmarshal(recCfg))
+	require.True(t, recCfg.Protocols.GRPC.HasValue())
+	require.True(t, recCfg.Protocols.HTTP.HasValue())
+	assert.Equal(t, otlpsource.DefaultGRPCEndpoint, recCfg.Protocols.GRPC.Get().NetAddr.Endpoint)
+	assert.Equal(t, otlpsource.DefaultHTTPEndpoint, recCfg.Protocols.HTTP.Get().ServerConfig.NetAddr.Endpoint)
+	assert.False(t, recCfg.Protocols.GRPC.Get().TLS.HasValue())
+	assert.False(t, recCfg.Protocols.HTTP.Get().ServerConfig.TLS.HasValue())
+	assert.False(t, recCfg.Protocols.GRPC.Get().Auth.HasValue())
+	assert.False(t, recCfg.Protocols.HTTP.Get().ServerConfig.Auth.HasValue())
+	assert.False(t, recCfg.Protocols.HTTP.Get().ServerConfig.CORS.HasValue())
+	require.NoError(t, confmap.Validate(recCfg))
+
+	for _, sig := range []string{"logs", "metrics", "traces"} {
+		assert.Equal(t,
+			[]any{"nop/googlecontrolplane", recID},
+			conf.Get("service::pipelines::"+sig+"/googlecontrolplane::receivers"),
+		)
+	}
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithOtlpSource_MultiPolicyConsolidation(t *testing.T) {
+	withNoopEndpointProbe(t)
+	t.Setenv("FLEET_ID", "1234")
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	retrieveFor := func(rev string, msgs []proto.Message) map[string]any {
+		t.Helper()
+		ps, err := googlepolicy.MakePolicySetFromProtos("projects/p/locations/l/policySets/ps", rev, msgs)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(ps)
+
+		p := createProvider()
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		for _, sig := range []string{"logs", "metrics", "traces"} {
+			assert.Equal(t,
+				[]any{"nop/googlecontrolplane", "otlp/googlecontrolplane"},
+				conf.Get("service::pipelines::"+sig+"/googlecontrolplane::receivers"),
+			)
+		}
+		return conf.ToStringMap()
+	}
+
+	m0 := retrieveFor("rev-otlp-single", []proto.Message{
+		&policyv1.OtlpSourcePolicy{Id: "otlp-a"},
+	})
+	m1 := retrieveFor("rev-otlp-order-1", []proto.Message{
+		&policyv1.OtlpSourcePolicy{Id: "otlp-a"},
+		&policyv1.OtlpSourcePolicy{Id: "otlp-b"},
+	})
+	m2 := retrieveFor("rev-otlp-order-2", []proto.Message{
+		&policyv1.OtlpSourcePolicy{Id: "otlp-b"},
+		&policyv1.OtlpSourcePolicy{Id: "otlp-a"},
+	})
+	assert.Equal(t, m0, m1)
+	assert.Equal(t, m1, m2)
+}
+
+func TestRetrieve_ActivePolicySetWithOtlpSource_FaultIsolation(t *testing.T) {
+	withNoopEndpointProbe(t)
+	t.Setenv("FLEET_ID", "1234")
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	rawUnknown, err := proto.Marshal(&policyv1.OtlpSourcePolicy{Id: "otlp-unknown"})
+	require.NoError(t, err)
+	rawUnknown = protowire.AppendTag(rawUnknown, 99, protowire.VarintType)
+	rawUnknown = protowire.AppendVarint(rawUnknown, 1)
+	unknownProto := &policyv1.OtlpSourcePolicy{}
+	require.NoError(t, proto.Unmarshal(rawUnknown, unknownProto))
+
+	t.Run("only invalid policies leave OTLP disabled", func(t *testing.T) {
+		obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+		p := createProviderWithLogger(zap.New(obsCore))
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		ps, loadErr := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-otlp-invalid-only",
+			[]proto.Message{
+				&policyv1.OtlpSourcePolicy{Id: "   "},
+				unknownProto,
+			},
+		)
+		require.Error(t, loadErr)
+		googlepolicy.SetActivePolicySet(ps)
+
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		assert.NotEmpty(t, recordedLogs.All())
+	})
+
+	t.Run("invalid policy fails open while valid policy activates OTLP", func(t *testing.T) {
+		obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+		p := createProviderWithLogger(zap.New(obsCore))
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		ps, loadErr := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-otlp-mixed",
+			[]proto.Message{
+				&policyv1.OtlpSourcePolicy{Id: "otlp-valid"},
+				unknownProto,
+			},
+		)
+		require.Error(t, loadErr)
+		googlepolicy.SetActivePolicySet(ps)
+
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		assert.True(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		for _, sig := range []string{"logs", "metrics", "traces"} {
+			assert.Contains(t, conf.Get("service::pipelines::"+sig+"/googlecontrolplane::receivers"), "otlp/googlecontrolplane")
+		}
+		assert.NotEmpty(t, recordedLogs.All())
+	})
+}
+
+func TestRetrieve_ActivePolicySetWithOtlpSource_PortConflict(t *testing.T) {
+	t.Setenv("FLEET_ID", "1234")
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	assertPortConflictEvent := func(t *testing.T, logs []observer.LoggedEntry, wantPolicyIDs []string, wantPolicySetID, wantRevID, wantEndpoint string) {
+		t.Helper()
+		var gotPolicyIDs []string
+		for _, entry := range logs {
+			fields := entry.ContextMap()
+			if fields["event.name"] != event.PolicyEvaluateErrorEventName {
+				continue
+			}
+			assert.Equal(t, "policy_evaluation_failed", fields["error.type"])
+			assert.Equal(t, string(event.PolicyClassSource), fields["gcp.policy.class"])
+			assert.Equal(t, wantPolicySetID, fields["gcp.policy.set.id"])
+			assert.Equal(t, wantRevID, fields["gcp.policy.set.revision.id"])
+			assert.Contains(t, entry.Message, wantEndpoint)
+			if pid, ok := fields["gcp.policy.id"].(string); ok {
+				assert.Contains(t, entry.Message, fmt.Sprintf("%q", pid))
+				gotPolicyIDs = append(gotPolicyIDs, pid)
+			}
+		}
+		assert.ElementsMatch(t, wantPolicyIDs, gotPolicyIDs)
+	}
+
+	for _, occupiedAddr := range []string{otlpsource.DefaultGRPCEndpoint, otlpsource.DefaultHTTPEndpoint} {
+		t.Run("cold start skips OTLP when "+occupiedAddr+" is in use", func(t *testing.T) {
+			origProbe := probeSourceEndpointsFunc
+			probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error {
+				return fmt.Errorf("%w: %s: address already in use", otlpsource.ErrEndpointUnavailable, occupiedAddr)
+			}
+			t.Cleanup(func() { probeSourceEndpointsFunc = origProbe })
+
+			obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+			p := createProviderWithLogger(zap.New(obsCore))
+			t.Cleanup(func() {
+				assert.NoError(t, p.Shutdown(context.Background()))
+			})
+
+			const policySetID = "projects/p/locations/l/policySets/ps"
+			revID := "rev-otlp-conflict-" + occupiedAddr
+			ps, err := googlepolicy.MakePolicySetFromProtos(
+				policySetID,
+				revID,
+				[]proto.Message{&policyv1.OtlpSourcePolicy{Id: "local-otlp"}},
+			)
+			require.NoError(t, err)
+			googlepolicy.SetActivePolicySet(ps)
+
+			ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+			require.NoError(t, err)
+			conf, err := ret.AsConf()
+			require.NoError(t, err)
+
+			assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+			for _, sig := range []string{"logs", "metrics", "traces"} {
+				assert.Equal(t, []any{"nop/googlecontrolplane"}, conf.Get("service::pipelines::"+sig+"/googlecontrolplane::receivers"))
+			}
+			assertPortConflictEvent(t, recordedLogs.All(), []string{"local-otlp"}, policySetID, revID, occupiedAddr)
+		})
+	}
+
+	t.Run("consolidated multi-policy conflict emits error event for every policy ID", func(t *testing.T) {
+		origProbe := probeSourceEndpointsFunc
+		probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error {
+			return fmt.Errorf("%w: %s: address already in use", otlpsource.ErrEndpointUnavailable, otlpsource.DefaultGRPCEndpoint)
+		}
+		t.Cleanup(func() { probeSourceEndpointsFunc = origProbe })
+
+		obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+		p := createProviderWithLogger(zap.New(obsCore))
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		const policySetID = "projects/p/locations/l/policySets/ps"
+		const revID = "rev-otlp-multi-conflict"
+		ps, err := googlepolicy.MakePolicySetFromProtos(
+			policySetID,
+			revID,
+			[]proto.Message{
+				&policyv1.OtlpSourcePolicy{Id: "otlp-primary"},
+				&policyv1.OtlpSourcePolicy{Id: "otlp-secondary"},
+			},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(ps)
+
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		assertPortConflictEvent(t, recordedLogs.All(), []string{"otlp-primary", "otlp-secondary"}, policySetID, revID, otlpsource.DefaultGRPCEndpoint)
+	})
+
+	t.Run("live update skips OTLP without triggering reload when port is in use", func(t *testing.T) {
+		origProbe := probeSourceEndpointsFunc
+		probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error {
+			return fmt.Errorf("%w: %s: address already in use", otlpsource.ErrEndpointUnavailable, otlpsource.DefaultGRPCEndpoint)
+		}
+		t.Cleanup(func() { probeSourceEndpointsFunc = origProbe })
+
+		obsCore, recordedLogs := observer.New(zapcore.WarnLevel)
+		p := createProviderWithLogger(zap.New(obsCore))
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+			RevisionID: "rev-empty",
+			Policies:   map[string]*googlepolicy.PolicySetEntry{},
+		})
+
+		reloadCh := make(chan struct{}, 2)
+		var reloadCalls atomic.Int32
+		watcher := func(*confmap.ChangeEvent) {
+			reloadCalls.Add(1)
+			reloadCh <- struct{}{}
+		}
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+
+		const policySetID = "projects/p/locations/l/policySets/ps"
+		const conflictRevID = "rev-otlp-live-conflict"
+		ps, err := googlepolicy.MakePolicySetFromProtos(
+			policySetID,
+			conflictRevID,
+			[]proto.Message{&policyv1.OtlpSourcePolicy{Id: "local-otlp"}},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(ps)
+
+		require.Eventually(t, func() bool {
+			return recordedLogs.Len() > 0
+		}, 2*time.Second, 20*time.Millisecond)
+
+		// Push a follow-up non-conflicting source policy as a deterministic sync
+		// point to prove the conflicting update finished without triggering watcher.
+		syncPS := &googlepolicy.PolicySet{
+			PolicySetID: policySetID,
+			RevisionID:  "rev-otlp-live-sync",
+			Policies: map[string]*googlepolicy.PolicySetEntry{
+				"local-otlp":   ps.Policies["local-otlp"],
+				"self-metrics": {PolicyObj: &selfmetrics.SelfMetricsPolicy{Name: "custom_self_metrics", Port: 19999}},
+			},
+		}
+		googlepolicy.SetActivePolicySet(syncPS)
+
+		select {
+		case <-reloadCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for sync-point watcher reload")
+		}
+
+		assert.Equal(t, int32(1), reloadCalls.Load(), "only the sync-point source change should trigger a reload")
+		assertPortConflictEvent(
+			t,
+			recordedLogs.FilterFieldKey("gcp.policy.set.revision.id").FilterField(zap.String("gcp.policy.set.revision.id", conflictRevID)).All(),
+			[]string{"local-otlp"},
+			policySetID,
+			conflictRevID,
+			otlpsource.DefaultGRPCEndpoint,
+		)
+
+		ret, err = p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+		require.NoError(t, err)
+		conf, err = ret.AsConf()
+		require.NoError(t, err)
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+	})
+
+	t.Run("already active OTLP skips port probe on re-evaluation and re-probes after removal", func(t *testing.T) {
+		origProbe := probeSourceEndpointsFunc
+		var probeCalls atomic.Int32
+		var probeErr atomic.Pointer[error]
+		probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error {
+			probeCalls.Add(1)
+			if errPtr := probeErr.Load(); errPtr != nil {
+				return *errPtr
+			}
+			return nil
+		}
+		t.Cleanup(func() { probeSourceEndpointsFunc = origProbe })
+
+		p := createProvider()
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		psActive, err := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-otlp-active-1",
+			[]proto.Message{&policyv1.OtlpSourcePolicy{Id: "local-otlp"}},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(psActive)
+
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		require.True(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		assert.Equal(t, int32(1), probeCalls.Load())
+
+		// Make probe fail to simulate the running collector holding its own ports.
+		busyErr := fmt.Errorf("%w: %s: address already in use", otlpsource.ErrEndpointUnavailable, otlpsource.DefaultGRPCEndpoint)
+		probeErr.Store(&busyErr)
+
+		psUpdated, err := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-otlp-active-2",
+			[]proto.Message{
+				&policyv1.OtlpSourcePolicy{Id: "local-otlp"},
+				&policyv1.OtlpSourcePolicy{Id: "local-otlp-2"},
+			},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(psUpdated)
+
+		ret, err = p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err = ret.AsConf()
+		require.NoError(t, err)
+		assert.True(t, conf.IsSet("receivers::otlp/googlecontrolplane"), "re-evaluation must keep active OTLP receiver without self-conflict")
+		assert.Equal(t, int32(1), probeCalls.Load(), "already-active OTLP receiver must skip port probe")
+
+		// Remove OtlpSourcePolicy so lastConf no longer owns otlp/googlecontrolplane.
+		googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+			RevisionID: "rev-otlp-removed",
+			Policies:   map[string]*googlepolicy.PolicySetEntry{},
+		})
+		ret, err = p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err = ret.AsConf()
+		require.NoError(t, err)
+		require.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+
+		// Re-activation after removal must probe again and skip unavailable ports.
+		googlepolicy.SetActivePolicySet(psActive)
+		ret, err = p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+		require.NoError(t, err)
+		conf, err = ret.AsConf()
+		require.NoError(t, err)
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"), "re-activation after removal must re-probe and skip unavailable ports")
+		assert.Equal(t, int32(2), probeCalls.Load())
+	})
+
+	t.Run("reload cache-miss after OTLP removal clears stale lastConf and re-probes", func(t *testing.T) {
+		origProbe := probeSourceEndpointsFunc
+		var probeCalls atomic.Int32
+		var probeErr atomic.Pointer[error]
+		probeSourceEndpointsFunc = func(context.Context, endpointProbingSourcePolicy) error {
+			probeCalls.Add(1)
+			if errPtr := probeErr.Load(); errPtr != nil {
+				return *errPtr
+			}
+			return nil
+		}
+		t.Cleanup(func() { probeSourceEndpointsFunc = origProbe })
+
+		p := createProvider()
+		t.Cleanup(func() {
+			assert.NoError(t, p.Shutdown(context.Background()))
+		})
+
+		psR1, err := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-cache-miss-1",
+			[]proto.Message{&policyv1.OtlpSourcePolicy{Id: "local-otlp"}},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(psR1)
+
+		reloadCh := make(chan struct{}, 2)
+		watcher := func(*confmap.ChangeEvent) {
+			reloadCh <- struct{}{}
+		}
+		ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+		require.NoError(t, err)
+		conf, err := ret.AsConf()
+		require.NoError(t, err)
+		require.True(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		assert.Equal(t, int32(1), probeCalls.Load())
+
+		// R2 removes OTLP -> triggers reload and caches R2 while lastConf still has R1.
+		googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+			RevisionID: "rev-cache-miss-2",
+			Policies:   map[string]*googlepolicy.PolicySetEntry{},
+		})
+		select {
+		case <-reloadCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for R2 reload notification")
+		}
+
+		// Before Retrieve runs, another process binds 4317 and R3 re-adds OTLP.
+		busyErr := fmt.Errorf("%w: %s: address already in use", otlpsource.ErrEndpointUnavailable, otlpsource.DefaultGRPCEndpoint)
+		probeErr.Store(&busyErr)
+		psR3, err := googlepolicy.MakePolicySetFromProtos(
+			"projects/p/locations/l/policySets/ps",
+			"rev-cache-miss-3",
+			[]proto.Message{&policyv1.OtlpSourcePolicy{Id: "local-otlp"}},
+		)
+		require.NoError(t, err)
+		googlepolicy.SetActivePolicySet(psR3)
+
+		// Retrieve misses cachedRet (R2 != R3), clears stale pre-shutdown lastConf,
+		// re-probes, and skips OTLP instead of crashing on EADDRINUSE.
+		ret, err = p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+		require.NoError(t, err)
+		conf, err = ret.AsConf()
+		require.NoError(t, err)
+		assert.False(t, conf.IsSet("receivers::otlp/googlecontrolplane"))
+		assert.Equal(t, int32(2), probeCalls.Load())
+	})
 }

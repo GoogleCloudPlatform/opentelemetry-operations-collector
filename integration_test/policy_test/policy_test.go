@@ -4895,3 +4895,235 @@ func TestSelfMetricsAllowlist(t *testing.T) {
 		t.Errorf("non-allowlisted self-metrics reached exporter: %v (all exported: %v)", unexpected, gotNames)
 	}
 }
+
+func TestOtlpSourcePolicy_Integration(t *testing.T) {
+	otelcolBin := resolveOtelcolBinary(t)
+
+	t.Run("disabled_by_default", func(t *testing.T) {
+		for _, addr := range []string{"127.0.0.1:4317", "127.0.0.1:4318"} {
+			ln, err := net.Listen("tcp4", addr)
+			if err != nil {
+				t.Fatalf("%s is already in use before starting collector: %v", addr, err)
+			}
+			_ = ln.Close()
+		}
+
+		tempDir := t.TempDir()
+		policiesDir := filepath.Join(tempDir, "policies")
+		if err := os.MkdirAll(policiesDir, 0755); err != nil {
+			t.Fatalf("failed to create policies directory: %v", err)
+		}
+
+		h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+		defer h.col.shutdown(t)
+
+		for _, addr := range []string{"127.0.0.1:4317", "127.0.0.1:4318"} {
+			conn, err := net.DialTimeout("tcp", addr, time.Second)
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("expected %s to remain closed when no OtlpSourcePolicy is attached", addr)
+			}
+		}
+	})
+
+	t.Run("enabled_with_deduplication_and_all_signals", func(t *testing.T) {
+		tempDir := t.TempDir()
+		policiesDir := filepath.Join(tempDir, "policies")
+		if err := os.MkdirAll(policiesDir, 0755); err != nil {
+			t.Fatalf("failed to create policies directory: %v", err)
+		}
+
+		// Two OtlpSourcePolicy instances must deduplicate into one shared
+		// otlp/googlecontrolplane receiver without EADDRINUSE.
+		for name, body := range map[string]string{
+			"01-otlp-primary.json":   `{"type": "otlp_source", "id": "otlp-primary"}`,
+			"02-otlp-secondary.json": `{"type": "otlp_source", "id": "otlp-secondary"}`,
+		} {
+			if err := os.WriteFile(filepath.Join(policiesDir, name), []byte(body), 0644); err != nil {
+				t.Fatalf("failed to write %s: %v", name, err)
+			}
+		}
+
+		h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		conn, err := grpc.NewClient("127.0.0.1:4317", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("failed to create gRPC client to 127.0.0.1:4317: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = conn.Close()
+		})
+
+		newLog := func(body string) plog.Logs {
+			ld := plog.NewLogs()
+			ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr(body)
+			return ld
+		}
+		newMetric := func(name string) pmetric.Metrics {
+			md := pmetric.NewMetrics()
+			m := md.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+			m.SetName(name)
+			dp := m.SetEmptyGauge().DataPoints().AppendEmpty()
+			dp.SetIntValue(1)
+			dp.SetTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+			return md
+		}
+		newTrace := func(name string, lastByte byte) ptrace.Traces {
+			td := ptrace.NewTraces()
+			sp := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			sp.SetName(name)
+			sp.SetTraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, lastByte})
+			sp.SetSpanID([8]byte{1, 2, 3, 4, 5, 6, 7, lastByte})
+			return td
+		}
+
+		postProto := func(path string, payload []byte) {
+			t.Helper()
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:4318"+path, bytes.NewReader(payload))
+			if reqErr != nil {
+				t.Fatalf("failed to create HTTP request for %s: %v", path, reqErr)
+			}
+			req.Header.Set("Content-Type", "application/x-protobuf")
+			resp, doErr := http.DefaultClient.Do(req)
+			if doErr != nil {
+				t.Fatalf("failed to POST %s: %v\nlogs:\n%s", path, doErr, h.col.logs())
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("POST %s returned status %d\nlogs:\n%s", path, resp.StatusCode, h.col.logs())
+			}
+		}
+
+		if _, err := plogotlp.NewGRPCClient(conn).Export(ctx, plogotlp.NewExportRequestFromLogs(newLog("OTLP_SOURCE_GRPC_LOG"))); err != nil {
+			t.Fatalf("gRPC log export failed: %v\nlogs:\n%s", err, h.col.logs())
+		}
+		if _, err := pmetricotlp.NewGRPCClient(conn).Export(ctx, pmetricotlp.NewExportRequestFromMetrics(newMetric("otlp.source.grpc.metric"))); err != nil {
+			t.Fatalf("gRPC metric export failed: %v\nlogs:\n%s", err, h.col.logs())
+		}
+		if _, err := ptraceotlp.NewGRPCClient(conn).Export(ctx, ptraceotlp.NewExportRequestFromTraces(newTrace("otlp.source.grpc.span", 1))); err != nil {
+			t.Fatalf("gRPC trace export failed: %v\nlogs:\n%s", err, h.col.logs())
+		}
+
+		httpLogBytes, err := plogotlp.NewExportRequestFromLogs(newLog("OTLP_SOURCE_HTTP_LOG")).MarshalProto()
+		if err != nil {
+			t.Fatalf("failed to marshal HTTP log request: %v", err)
+		}
+		postProto("/v1/logs", httpLogBytes)
+
+		httpMetricBytes, err := pmetricotlp.NewExportRequestFromMetrics(newMetric("otlp.source.http.metric")).MarshalProto()
+		if err != nil {
+			t.Fatalf("failed to marshal HTTP metric request: %v", err)
+		}
+		postProto("/v1/metrics", httpMetricBytes)
+
+		httpTraceBytes, err := ptraceotlp.NewExportRequestFromTraces(newTrace("otlp.source.http.span", 2)).MarshalProto()
+		if err != nil {
+			t.Fatalf("failed to marshal HTTP trace request: %v", err)
+		}
+		postProto("/v1/traces", httpTraceBytes)
+
+		var gotGRPCLog, gotHTTPLog, gotGRPCMetric, gotHTTPMetric, gotGRPCTrace, gotHTTPTrace bool
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, ld := range h.selfMockSrv.CollectedLogs() {
+				for i := 0; i < ld.ResourceLogs().Len(); i++ {
+					for j := 0; j < ld.ResourceLogs().At(i).ScopeLogs().Len(); j++ {
+						lrs := ld.ResourceLogs().At(i).ScopeLogs().At(j).LogRecords()
+						for k := 0; k < lrs.Len(); k++ {
+							switch lrs.At(k).Body().Str() {
+							case "OTLP_SOURCE_GRPC_LOG":
+								gotGRPCLog = true
+							case "OTLP_SOURCE_HTTP_LOG":
+								gotHTTPLog = true
+							}
+						}
+					}
+				}
+			}
+			for _, md := range h.selfMockSrv.CollectedMetrics() {
+				for i := 0; i < md.ResourceMetrics().Len(); i++ {
+					for j := 0; j < md.ResourceMetrics().At(i).ScopeMetrics().Len(); j++ {
+						ms := md.ResourceMetrics().At(i).ScopeMetrics().At(j).Metrics()
+						for k := 0; k < ms.Len(); k++ {
+							switch ms.At(k).Name() {
+							case "otlp.source.grpc.metric":
+								gotGRPCMetric = true
+							case "otlp.source.http.metric":
+								gotHTTPMetric = true
+							}
+						}
+					}
+				}
+			}
+			for _, td := range h.selfMockSrv.CollectedTraces() {
+				for i := 0; i < td.ResourceSpans().Len(); i++ {
+					for j := 0; j < td.ResourceSpans().At(i).ScopeSpans().Len(); j++ {
+						sps := td.ResourceSpans().At(i).ScopeSpans().At(j).Spans()
+						for k := 0; k < sps.Len(); k++ {
+							switch sps.At(k).Name() {
+							case "otlp.source.grpc.span":
+								gotGRPCTrace = true
+							case "otlp.source.http.span":
+								gotHTTPTrace = true
+							}
+						}
+					}
+				}
+			}
+			if gotGRPCLog && gotHTTPLog && gotGRPCMetric && gotHTTPMetric && gotGRPCTrace && gotHTTPTrace {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+
+		h.col.shutdown(t)
+
+		if !(gotGRPCLog && gotHTTPLog && gotGRPCMetric && gotHTTPMetric && gotGRPCTrace && gotHTTPTrace) {
+			t.Fatalf("timed out waiting for OTLP signals (grpcLog=%v httpLog=%v grpcMetric=%v httpMetric=%v grpcTrace=%v httpTrace=%v)\nlogs:\n%s",
+				gotGRPCLog, gotHTTPLog, gotGRPCMetric, gotHTTPMetric, gotGRPCTrace, gotHTTPTrace, h.col.logs())
+		}
+	})
+
+	t.Run("port_already_in_use_does_not_crash_collector", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:4317")
+		if err != nil {
+			t.Fatalf("failed to occupy 127.0.0.1:4317 before starting collector: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = ln.Close()
+		})
+
+		tempDir := t.TempDir()
+		policiesDir := filepath.Join(tempDir, "policies")
+		if err := os.MkdirAll(policiesDir, 0755); err != nil {
+			t.Fatalf("failed to create policies directory: %v", err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(policiesDir, "01-otlp.json"),
+			[]byte(`{"type": "otlp_source", "id": "otlp-conflict"}`),
+			0644,
+		); err != nil {
+			t.Fatalf("failed to write otlp policy: %v", err)
+		}
+
+		h := startTestHarness(t, otelcolBin, tempDir, policiesDir)
+		defer h.col.shutdown(t)
+
+		// Collector must stay healthy, skip otlp/googlecontrolplane without opening
+		// 127.0.0.1:4318, and keep exporting built-in self-metrics.
+		if conn, dialErr := net.DialTimeout("tcp", "127.0.0.1:4318", time.Second); dialErr == nil {
+			_ = conn.Close()
+			t.Fatalf("expected 127.0.0.1:4318 to remain closed when 127.0.0.1:4317 is already in use")
+		}
+
+		ready := waitCondition(10*time.Second, 50*time.Millisecond, func() bool {
+			return collectMetricNames(h.selfMockSrv.CollectedMetrics())[googlecontrolplaneextension.MetricPolicySetActive] > 0
+		})
+		if !ready {
+			t.Fatalf("collector did not report self-metrics after skipping conflicting OtlpSourcePolicy\nlogs:\n%s", h.col.logs())
+		}
+	})
+}

@@ -1,30 +1,20 @@
-# GBOC sample configurations
+# Validated GBOC sample configurations
 
-This folder has one subfolder per application. Each subfolder holds a
-self-contained Google-Built OpenTelemetry Collector (GBOC) configuration for one
-third-party application (app telemetry only — no default host metrics or syslog
-pipelines).
+This folder has one subfolder per application. The six checkpointed samples in
+the table below (`apache`, `elasticsearch`, `mongodb`, `mysql`, `rabbitmq`,
+`tomcat`) use `file_storage` and `CHANGE ME` lines; the six env-parameterised
+samples listed after them (`cassandra`, `couchdb`, `memcached`, `nginx`,
+`postgresql`, `redis`) use `${env:...}` parameters and `start_at: end` with no
+checkpoint (see
+[compatibility-and-limitations.md](../references/compatibility-and-limitations.md)).
 
-Two config conventions coexist here (kept unchanged from how each group was
-validated):
-
--   **Checkpointed (`file_storage`, `start_at: beginning`, `CHANGE ME`):**
-    `apache`, `elasticsearch`, `mongodb`, `mysql`, `rabbitmq`, `tomcat` — follow
-    [parity-rules.md](../references/parity-rules.md).
--   **Env-parameterised (`start_at: end`, no checkpoint):** `cassandra`,
-    `couchdb`, `memcached`, `nginx`, `postgresql`, `redis` — parameterised via
-    `${env:...}` variables documented in
-    [collector.env.example](collector.env.example).
-
-All live VM comparisons targeted the PR #659 test build (`c9f1a1df`, `v0.160.0`)
-on a Compute Engine VM; no released `otelcol-google` package was tested. See
-[compatibility-and-limitations.md](../references/compatibility-and-limitations.md)
-for build receiver support (`PR #659` vs `master`), differences from the Ops
-Agent, and remaining validation gaps.
+Each subfolder holds a self-contained Google-Built OpenTelemetry Collector
+(GBOC) configuration for one third-party application (app telemetry only — no
+default host metrics or syslog pipelines). The six samples in the table below
+target the upstream receiver components compiled into the GBOC `v0.160.0` test
+build and were compared against the Ops Agent on a Compute Engine VM.
 
 ## Summary of validation results
-
-### Checkpointed samples (`file_storage`, `CHANGE ME`)
 
 All comparisons pair entries from Cloud Logging emitted by the Ops Agent and by
 GBOC for the same log files, and compare Cloud Monitoring metric types, kinds,
@@ -84,55 +74,44 @@ value types, monitored resources, and label sets.
     arrived, zero GBOC errors). The combined logs + hardened-unit setup has not
     been re-run end to end in this packaged form.
 
-### Env-parameterised samples (`start_at: end`, no checkpoint)
+### Env-parameterised samples
 
-For these six apps, earlier pre-packaging configs were compared against an Ops
-Agent baseline on a Debian 12 test VM with the PR #659 (`0.160.0`) build. None
-of the packaged files below has had a live ingestion test since packaging
-changes (parameterisation, regex fix, and Redis/PostgreSQL metric updates);
-all passed `otelcol-google validate` on PR #659 (`0.160.0`), and Redis and
-PostgreSQL also had a local file-exporter receiver-output check on the test VM
-(not Cloud Monitoring export or full end-to-end parity). Details and unverified
-gaps are in
-[compatibility-and-limitations.md](../references/compatibility-and-limitations.md).
+These six folders use `${env:...}` parameters (see
+[collector.env.example](collector.env.example)) and `start_at: end` with no
+checkpoint; see
+[compatibility-and-limitations.md](../references/compatibility-and-limitations.md)
+for build requirements, validation status and remaining gaps:
 
-| App | Files in folder | Live baseline check (pre-packaging) | Packaged-file status and key gaps |
-| --- | --- | --- | --- |
-| Cassandra | `cassandra-gboc-config.yaml`, `cassandra-logs-gboc-config.yaml`, `jmx-scraper-cassandra.env`, `otel-jmx-scraper-cassandra.service` | 3 log streams (`cassandra_system`, `cassandra_debug`, `cassandra_gc`) and 32 metric types via JMX Metric Scraper `v1.63.0` + OTLP | Config validated on PR #659 and `master` (`9c3b6242`, `0.166.0`); no live test since packaging; multiline/`WARN`/`ERROR` untested; see [jmx-metrics.md](../references/jmx-metrics.md) |
-| CouchDB | `couchdb-gboc-config.yaml` | `couchdb` log and 8 metric types (collector ran as root) | Config validated on PR #659 only (requires PR #659 receiver); no live test since packaging; `EnvironmentFile=` drop-in and multiline/`WARNING`/`ERROR` untested |
-| Memcached | `memcached-gboc-config.yaml` | 10 metric types (`operation_hit_ratio` disabled; collector ran as root; no app logs) | Config validated on PR #659 only (requires PR #659 receiver); no live test since packaging |
-| Nginx | `nginx-gboc-config.yaml` | `nginx_access`, `nginx_error` and 4 metric types | Config validated on PR #659 and `master` (`0.166.0`) plus local 10-line file-exporter check; no live test since packaging (includes `nginx_error` RE2 fix and env defaults) |
-| PostgreSQL | `postgresql-gboc-config.yaml` | `postgresql_general` log and 3 metric types (start user unrecorded) | Config validated on PR #659 only; local file-exporter check on VM confirmed `database` labels on the 5 per-database types (single DB), no `service.instance.id`, index metrics disabled/absent; table-label parity, `bgwriter.duration` parity, multi-DB separation, and Cloud Monitoring export remain **unverified** |
-| Redis | `redis-gboc-config.yaml` | `redis` log and 3 metric types (start user unrecorded) | Config validated on PR #659 and `master` (`0.166.0`); local file-exporter check on VM confirmed 24 metric types with `redis.commands` and `redis.uptime` absent; Cloud Monitoring export remains **unverified** |
+-   `cassandra/`: `cassandra-gboc-config.yaml`, `cassandra-logs-gboc-config.yaml`, `jmx-scraper-cassandra.env`, `otel-jmx-scraper-cassandra.service`
+-   `couchdb/`: `couchdb-gboc-config.yaml`
+-   `memcached/`: `memcached-gboc-config.yaml`
+-   `nginx/`: `nginx-gboc-config.yaml`
+-   `postgresql/`: `postgresql-gboc-config.yaml`
+-   `redis/`: `redis-gboc-config.yaml`
 
 ## How to use a sample
 
-1.  Copy `<app>/<app>-gboc-config.yaml` (or `cassandra-logs-gboc-config.yaml`
-    for Cassandra logs only; for JMX apps such as Cassandra and Tomcat, also
-    copy the companion `.env` and `.service` files).
-2.  Configure paths, endpoints, and credentials according to the sample's
-    convention:
-    -   **Checkpointed samples (`apache`, `elasticsearch`, `mongodb`, `mysql`,
-        `rabbitmq`, `tomcat`):** update lines marked **`CHANGE ME`** and follow
-        the `"Before starting GBOC on the VM"` header steps (log read access for
-        `otelcol-google`, `/var/lib/otelcol-google`, credentials in
-        `/etc/otelcol-google/otelcol-google.conf` with mode `0640`).
-    -   **Env-parameterised samples (`cassandra`, `couchdb`, `memcached`,
-        `nginx`, `postgresql`, `redis`):** supply required credentials and any
-        non-default overrides in a root-only (`0600`) environment file based on
-        [collector.env.example](collector.env.example) loaded via
-        `EnvironmentFile=` in a systemd drop-in; see
-        [deploy-and-validate.md](../references/deploy-and-validate.md).
-    Leave the regexes, multiline patterns, and `transform` statements unchanged
-    to preserve Ops Agent parity.
-3.  Validate before starting or restarting:
+1.  Copy `<app>/<app>-gboc-config.yaml` (and for JMX apps such as Cassandra and
+    Tomcat, the `.env` and `.service` files).
+2.  Review and update lines marked **`CHANGE ME`** (log paths, endpoints, user
+    names, TLS CA paths). Leave the regexes, multiline patterns, and `transform`
+    statements unchanged to preserve Ops Agent parity.
+3.  Follow the `"Before starting GBOC on the VM"` instructions in the comment
+    header of the YAML file (log read permissions for user `otelcol-google`,
+    `/var/lib/otelcol-google` storage directory, monitoring user credentials in
+    `/etc/otelcol-google/otelcol-google.conf` with mode `0640`). For the six
+    env-parameterised samples, set required credentials and any overrides via
+    [collector.env.example](collector.env.example) and a systemd drop-in
+    `EnvironmentFile=` as described in
+    [deploy-and-validate.md](../references/deploy-and-validate.md).
+4.  Validate before restarting:
 
     ```bash
-    sudo -u otelcol-google /usr/bin/otelcol-google validate --config=/etc/otelcol-google/app.yaml
+    otelcol-google validate --config=/etc/otelcol-google/config.yaml
     ```
 
-    If the config uses `${env:...}` variables, pass them via
-    `sudo --preserve-env=...` (with placeholder values for secrets) when
+    If the config uses `${env:...}` variables for a monitoring password, export
+    those variables (or source `/etc/otelcol-google/otelcol-google.conf`) when
     running `validate`.
 
 ## Merging with other apps

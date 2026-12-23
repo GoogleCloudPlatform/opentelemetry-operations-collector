@@ -151,14 +151,16 @@ the two agents were judged comparable, not equal.
 
 ## Known behaviour
 
--   **Rate spike when the scraper starts.** After cutover and after a scraper
-    restart, Cloud Monitoring's per-minute delta for cumulative counters jumped
-    to roughly the counter's lifetime total; the cumulative start time moved to
-    the scraper's start while raw counter values continued.
-    `metric_start_time` with `subtract_initial_point` did not prevent this (the
-    Ops Agent showed the same pattern on a smaller scale at start). Measure it
-    around a restart with `aggregation.alignmentPeriod=60s` and
-    `aggregation.perSeriesAligner=ALIGN_DELTA`.
+-   **Rate spike when the scraper starts.** After the cutover and after a
+    scraper restart, Cloud Monitoring's per-minute delta for counters jumped to
+    roughly the counter's lifetime total. The cumulative start time moved to
+    the scraper's start while the raw counter value carried on.
+    `metric_start_time` with `subtract_initial_point` did not prevent this. The
+    explanation (the new start time being treated as a counter reset) is an
+    interpretation of the data, not confirmed against documentation. The Ops
+    Agent's own first points showed the same pattern on a smaller scale. To
+    measure it, query the counter with `aggregation.alignmentPeriod=60s` and
+    `aggregation.perSeriesAligner=ALIGN_DELTA` around the restart.
 -   **Descriptor units.** The units of seven `cassandra.*` metric descriptors
     changed at cutover. Compare the descriptors before and after.
 -   **One scraper per application.** With several JMX applications on one VM,

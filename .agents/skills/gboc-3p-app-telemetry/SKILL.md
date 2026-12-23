@@ -78,9 +78,9 @@ otelcol-google components     # receivers, processors, exporters in this build
 
 The component list uses the names `file_log` and `resource_detection`; the
 spellings `filelog` and `resourcedetection` used in the env-parameterised
-samples were accepted by both checked builds. If the app's native metrics
-receiver is missing from the build, say so and stop: do not substitute another
-receiver or claim support. JMX apps do not need a receiver; see step 4.
+samples were accepted by both builds that were checked. If the app's native
+metrics receiver is missing from the build, say so and stop: do not substitute
+another receiver or claim support. JMX apps do not need a receiver; see step 4.
 
 ### 3. Build the logs pipeline
 
@@ -159,7 +159,7 @@ for changing values.
 | [references/parity-rules.md](references/parity-rules.md) | What a config needs beyond the mapping so that log entries and metrics match the Ops Agent's: labels, empty fields, unparsed lines, whitespace, multiline, metric scope. |
 | [references/jmx-metrics.md](references/jmx-metrics.md) | JMX Metric Scraper → OTLP → GBOC: pinned install, setup, security, observed behaviour. |
 | [references/deploy-and-validate.md](references/deploy-and-validate.md) | Prerequisites, staging, controlled cutover, what to compare, restoration, and the query commands. |
-| [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each sample needs, validation status and gaps, known differences, and checkpoint/restart limits. |
+| [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each sample needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
 | [samples/](samples/README.md) | One folder per app for Apache, Cassandra, CouchDB, Elasticsearch, Memcached, MongoDB, MySQL, Nginx, PostgreSQL, RabbitMQ, Redis and Tomcat (including JMX scraper companion files and `collector.env.example`), with per-app validation notes. |
 
 ## Key gotchas

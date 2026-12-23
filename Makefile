@@ -15,10 +15,10 @@ setup-hooks:
 	git config core.hooksPath $(CURDIR)/hooks
 
 .PHONY: precommit
-precommit: checklicense misspell lint compare-all test-distrogen test-protos test-events validate-samples
+precommit: checklicense misspell lint compare-all test-distrogen test-protos test-events validate-samples check-kokoro-build-container
 
 .PHONY: presubmit
-presubmit: checklicense misspell lint compare-all test-protos test-events
+presubmit: checklicense misspell lint compare-all test-protos test-events check-kokoro-build-container
 
 
 #######################

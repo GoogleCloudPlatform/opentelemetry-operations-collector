@@ -137,14 +137,3 @@ jobs:
           (cd components/google-built-opentelemetry-collector/processor/googlepolicyprocessor && go test -v ./...)
           (cd components/google-built-opentelemetry-collector/provider/googlecontrolplaneprovider && go test -v ./...)
 
-  check-kokoro-build-container:
-    name: Check Kokoro BUILD_CONTAINER Go Version
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Verify BUILD_CONTAINER digest matches spec go_version
-        run: make check-kokoro-build-container

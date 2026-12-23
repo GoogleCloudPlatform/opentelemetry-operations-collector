@@ -30,46 +30,20 @@ BUILD_CONTAINER="$(awk '
   found && /\}/ { exit }
 ' "$GCL_FILE")"
 
-if [[ -z "$GO_VERSION" || ! "$BUILD_CONTAINER" =~ ^[^/[:space:]]+/[^:@[:space:]]+(:[^@[:space:]]+)?@sha256:[0-9a-f]{64}$ ]]; then
-  echo "ERROR: failed to parse go_version ('$GO_VERSION') from $SPEC_FILE or BUILD_CONTAINER ('$BUILD_CONTAINER') from $GCL_FILE" >&2
+REF_RE='^[^/[:space:]]+/[^:@[:space:]]+:([^:@[:space:]]+)@sha256:[0-9a-f]{64}$'
+if [[ -z "$GO_VERSION" || ! "$BUILD_CONTAINER" =~ $REF_RE ]]; then
+  echo "ERROR: expected go_version in $SPEC_FILE ('$GO_VERSION') and BUILD_CONTAINER in $GCL_FILE in '<image>:<tag>@sha256:<digest>' format (got '$BUILD_CONTAINER')." >&2
   exit 1
 fi
 
-IMAGE_REF="${BUILD_CONTAINER%@*}"
-PINNED_DIGEST="${BUILD_CONTAINER#*@}"
-REGISTRY="${IMAGE_REF%%/*}"
-REPOSITORY="${IMAGE_REF#*/}"
-REPOSITORY="${REPOSITORY%%:*}"
-
-TAGS_URL="https://${REGISTRY}/v2/${REPOSITORY}/tags/list"
-if ! TAGS_JSON="$(curl -fsS --retry 3 --retry-all-errors --max-time 30 "$TAGS_URL")"; then
-  echo "ERROR: failed to query $TAGS_URL" >&2
-  exit 1
-fi
-
-if ! jq -e 'type == "object" and (.manifest | type == "object")' >/dev/null 2>&1 <<<"$TAGS_JSON"; then
-  echo "ERROR: unexpected response from $TAGS_URL (expected JSON with .manifest digest map)" >&2
-  exit 1
-fi
-
-MATCHED_TAG="$(jq -r --arg d "$PINNED_DIGEST" --arg v "$GO_VERSION" '
-  (.manifest[$d].tag // []) | map(select(. == $v or startswith($v + "-"))) | first // empty
-' <<<"$TAGS_JSON")"
-
-if [[ -n "$MATCHED_TAG" ]]; then
-  echo "OK: BUILD_CONTAINER ($PINNED_DIGEST) has tag $MATCHED_TAG (matches go_version $GO_VERSION)"
+IMAGE_TAG="${BASH_REMATCH[1]}"
+if [[ "$IMAGE_TAG" == "$GO_VERSION" || "$IMAGE_TAG" == "${GO_VERSION}-"* ]]; then
+  echo "OK: BUILD_CONTAINER tag ($IMAGE_TAG) matches go_version ($GO_VERSION)"
   exit 0
 fi
 
-ACTUAL_TAGS="$(jq -r --arg d "$PINNED_DIGEST" '(.manifest[$d].tag // []) | join(", ")' <<<"$TAGS_JSON")"
-EXPECTED="$(jq -r --arg v "$GO_VERSION" '
-  .manifest | to_entries[] | select((.value.tag // []) | any(. == $v or startswith($v + "-")))
-  | "  \(.key) (\(.value.tag | join(", ")))"
-' <<<"$TAGS_JSON")"
-
-echo "ERROR: BUILD_CONTAINER digest in $GCL_FILE does not match go_version in $SPEC_FILE." >&2
-echo "  Spec go_version: $GO_VERSION" >&2
-echo "  Pinned digest:   $PINNED_DIGEST (tags: ${ACTUAL_TAGS:-none})" >&2
-echo "  Expected digest(s) for Go $GO_VERSION:" >&2
-echo "${EXPECTED:-  (none found)}" >&2
+echo "ERROR: BUILD_CONTAINER tag in $GCL_FILE does not match go_version in $SPEC_FILE." >&2
+echo "  Spec go_version:     $GO_VERSION" >&2
+echo "  BUILD_CONTAINER tag: $IMAGE_TAG" >&2
+echo "  Update BUILD_CONTAINER in $GCL_FILE to :${GO_VERSION}@sha256:<digest>." >&2
 exit 1

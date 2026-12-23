@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -2612,8 +2613,29 @@ func TestPolicyHotReload_NoDuplicateEvaluationOnUpdate(t *testing.T) {
 	assert.NoError(t, p.Shutdown(context.Background()))
 }
 
+// ensureJournalctlInPath adds an executable journalctl stub to PATH on Linux
+// when the host lacks one so tests expecting the synthesized journald receiver
+// do not depend on systemd being installed.
+func ensureJournalctlInPath(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if _, err := exec.LookPath("journalctl"); err == nil {
+		return
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "journalctl"), []byte("#!/bin/sh\n"), 0o755))
+	if existing := os.Getenv("PATH"); existing != "" {
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+existing)
+	} else {
+		t.Setenv("PATH", dir)
+	}
+}
+
 func TestRetrieve_MultipleJournaldSourcePoliciesConsolidated(t *testing.T) {
 	t.Setenv("FLEET_ID", "1234")
+	ensureJournalctlInPath(t)
 	p := createProvider()
 
 	p1, err := googlepolicy.LoadPolicy("journald_source", map[string]any{
@@ -2653,19 +2675,24 @@ func TestRetrieve_MultipleJournaldSourcePoliciesConsolidated(t *testing.T) {
 	receivers, ok := raw["receivers"].(map[string]any)
 	require.True(t, ok)
 
-	// Exactly 1 journald receiver is present
-	require.Contains(t, receivers, "journald/googlecontrolplane")
-	assert.Equal(t, false, conf.Get("receivers::journald/googlecontrolplane::convert_to_semantic_conventions"))
-	assert.Equal(t, "debug", conf.Get("receivers::journald/googlecontrolplane::priority"))
-	assert.Equal(t, "file_storage/googlecontrolplane", conf.Get("receivers::journald/googlecontrolplane::storage"))
-
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)
 	logsPipeline, ok := pipelines["logs/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	pipelineReceivers, ok := logsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.Contains(t, pipelineReceivers, "journald/googlecontrolplane")
+
+	if runtime.GOOS == "linux" {
+		// Exactly 1 journald receiver is present
+		require.Contains(t, receivers, "journald/googlecontrolplane")
+		assert.Equal(t, false, conf.Get("receivers::journald/googlecontrolplane::convert_to_semantic_conventions"))
+		assert.Equal(t, "debug", conf.Get("receivers::journald/googlecontrolplane::priority"))
+		assert.Equal(t, "file_storage/googlecontrolplane", conf.Get("receivers::journald/googlecontrolplane::storage"))
+		require.Contains(t, pipelineReceivers, "journald/googlecontrolplane")
+	} else {
+		assert.NotContains(t, receivers, "journald/googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "journald/googlecontrolplane")
+	}
 	require.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
@@ -2695,6 +2722,7 @@ func (i *invalidJournaldSourcePolicy) Consolidate(policies []googlepolicy.Source
 
 func TestRetrieve_MultipleJournaldSourcePolicies_FaultIsolation_FirstPolicyInvalid(t *testing.T) {
 	t.Setenv("FLEET_ID", "1234")
+	ensureJournalctlInPath(t)
 	p := createProvider()
 
 	badP0 := &invalidJournaldSourcePolicy{name: "bad-journald-0"}
@@ -2737,16 +2765,21 @@ func TestRetrieve_MultipleJournaldSourcePolicies_FaultIsolation_FirstPolicyInval
 	receivers, ok := raw["receivers"].(map[string]any)
 	require.True(t, ok)
 
-	// Fault isolation: good-1 and good-2 consolidated successfully into journald despite bad-0
-	require.Contains(t, receivers, "journald/googlecontrolplane")
-
 	pipelines, ok := raw["service"].(map[string]any)["pipelines"].(map[string]any)
 	require.True(t, ok)
 	logsPipeline, ok := pipelines["logs/googlecontrolplane"].(map[string]any)
 	require.True(t, ok)
 	pipelineReceivers, ok := logsPipeline["receivers"].([]any)
 	require.True(t, ok)
-	require.Contains(t, pipelineReceivers, "journald/googlecontrolplane")
+
+	if runtime.GOOS == "linux" {
+		// Fault isolation: good-1 and good-2 consolidated successfully into journald despite bad-0
+		require.Contains(t, receivers, "journald/googlecontrolplane")
+		require.Contains(t, pipelineReceivers, "journald/googlecontrolplane")
+	} else {
+		assert.NotContains(t, receivers, "journald/googlecontrolplane")
+		assert.NotContains(t, pipelineReceivers, "journald/googlecontrolplane")
+	}
 	require.Contains(t, pipelineReceivers, "nop/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
@@ -2808,6 +2841,157 @@ func TestRetrieve_MultipleJournaldSourcePolicies_ConsolidationFailureAttributesA
 	require.NotContains(t, receivers, "journald/googlecontrolplane")
 
 	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithJournaldSource_SilentNoOpOnNonLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("skipping non-Linux test on Linux")
+	}
+
+	t.Setenv("FLEET_ID", "1234")
+	core, recorded := observer.New(zapcore.WarnLevel)
+	p := createProviderWithLogger(zap.New(core))
+
+	pol, err := googlepolicy.LoadPolicy("journald_source", map[string]any{
+		"type": "journald_source",
+		"id":   "enable-journald",
+	})
+	require.NoError(t, err)
+
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-journald-nonlinux",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"policy-journald": {PolicyObj: pol},
+		},
+	})
+	t.Cleanup(func() {
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", nil)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+
+	conf, err := ret.AsConf()
+	require.NoError(t, err)
+
+	raw := conf.ToStringMap()
+	receivers, ok := raw["receivers"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, receivers, "journald/googlecontrolplane")
+
+	logsPipeline := raw["service"].(map[string]any)["pipelines"].(map[string]any)["logs/googlecontrolplane"].(map[string]any)
+	assert.NotContains(t, logsPipeline["receivers"], "journald/googlecontrolplane")
+	assert.Empty(t, recorded.All())
+
+	assert.NoError(t, p.Shutdown(context.Background()))
+}
+
+func TestRetrieve_ActivePolicySetWithJournaldSource_NoOpWhenJournalctlMissing(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("skipping Linux-only test on non-Linux")
+	}
+
+	t.Setenv("FLEET_ID", "1234")
+	t.Setenv("PATH", t.TempDir())
+	core, recorded := observer.New(zapcore.WarnLevel)
+	p := createProviderWithLogger(zap.New(core))
+	t.Cleanup(func() {
+		assert.NoError(t, p.Shutdown(context.Background()))
+		for googlepolicy.ActivePolicySet() != nil {
+			googlepolicy.RollbackActivePolicySet()
+		}
+	})
+
+	fileLogPol, err := googlepolicy.LoadPolicy("file_log_source", map[string]any{
+		"type":           "file_log_source",
+		"id":             "app-logs",
+		"included_paths": []any{"/var/log/app.log"},
+	})
+	require.NoError(t, err)
+
+	hostMetricsPol, err := googlepolicy.LoadPolicy("host_metrics_source", map[string]any{
+		"type": "host_metrics_source",
+		"id":   "host-metrics",
+	})
+	require.NoError(t, err)
+
+	journaldPol, err := googlepolicy.LoadPolicy("journald_source", map[string]any{
+		"type": "journald_source",
+		"id":   "system-journal",
+	})
+	require.NoError(t, err)
+
+	var evalCount atomic.Int32
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-journald-missing-1",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"filelog":     {PolicyObj: fileLogPol},
+			"hostmetrics": {PolicyObj: hostMetricsPol},
+			"src":         {PolicyObj: &mockCountingSourcePolicy{name: "src1", evalCount: &evalCount}},
+		},
+	})
+
+	changeEvents := make(chan *confmap.ChangeEvent, 5)
+	watcher := func(e *confmap.ChangeEvent) {
+		changeEvents <- e
+	}
+
+	ret, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+	require.NoError(t, err)
+	require.NotNil(t, ret)
+	require.Equal(t, int32(1), evalCount.Load())
+
+	// Adding JournaldSourcePolicy without journalctl must not emit a reload event.
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-journald-missing-2",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"filelog":     {PolicyObj: fileLogPol},
+			"hostmetrics": {PolicyObj: hostMetricsPol},
+			"journald":    {PolicyObj: journaldPol},
+			"src":         {PolicyObj: &mockCountingSourcePolicy{name: "src1", evalCount: &evalCount}},
+		},
+	})
+	require.Eventually(t, func() bool {
+		return evalCount.Load() == 2
+	}, 3*time.Second, 10*time.Millisecond)
+
+	// A subsequent real config change must be the sole reload trigger (proving rev 2
+	// finished evaluating without notifying the watcher or setting p.notified).
+	googlepolicy.SetActivePolicySet(&googlepolicy.PolicySet{
+		RevisionID: "rev-journald-missing-3",
+		Policies: map[string]*googlepolicy.PolicySetEntry{
+			"filelog":     {PolicyObj: fileLogPol},
+			"hostmetrics": {PolicyObj: hostMetricsPol},
+			"journald":    {PolicyObj: journaldPol},
+			"src":         {PolicyObj: &mockCountingSourcePolicy{name: "src2", evalCount: &evalCount}},
+		},
+	})
+	select {
+	case <-changeEvents:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reload on real config change")
+	}
+	assert.Equal(t, int32(3), evalCount.Load())
+	assert.Empty(t, changeEvents)
+
+	ret2, err := p.Retrieve(context.Background(), "googlecontrolplane:component:my-config", watcher)
+	require.NoError(t, err)
+	conf, err := ret2.AsConf()
+	require.NoError(t, err)
+
+	raw := conf.ToStringMap()
+	receivers := raw["receivers"].(map[string]any)
+	assert.Contains(t, receivers, "filelog/googlecontrolplane")
+	assert.Contains(t, receivers, "hostmetrics/googlecontrolplane")
+	assert.NotContains(t, receivers, "journald/googlecontrolplane")
+
+	logsPipeline := raw["service"].(map[string]any)["pipelines"].(map[string]any)["logs/googlecontrolplane"].(map[string]any)
+	assert.Contains(t, logsPipeline["receivers"], "filelog/googlecontrolplane")
+	assert.NotContains(t, logsPipeline["receivers"], "journald/googlecontrolplane")
+	assert.Empty(t, recorded.All())
 }
 
 func TestRetrieve_ActivePolicySetWithHostMetricsSource(t *testing.T) {

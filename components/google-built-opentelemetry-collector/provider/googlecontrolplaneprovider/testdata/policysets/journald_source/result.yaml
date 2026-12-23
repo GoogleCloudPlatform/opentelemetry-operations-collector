@@ -204,32 +204,6 @@ processors:
                 - set(resource.attributes["gcp.project_id"], resource.attributes["cloud.account.id"]) where resource.attributes["gcp.project_id"] == nil and resource.attributes["cloud.account.id"] != nil
                 - delete_key(resource.attributes, "gcp.telemetry_type")
 receivers:
-    journald/googlecontrolplane:
-        convert_message_bytes: false
-        convert_to_semantic_conventions: false
-        operators:
-            - expr: (body._COMM != nil && body._COMM == "otelcol-google") || (body._SYSTEMD_UNIT != nil && body._SYSTEMD_UNIT == "otelcol-google.service") || (body.SYSLOG_IDENTIFIER != nil && body.SYSLOG_IDENTIFIER == "otelcol-google")
-              id: exclude_collector_logs
-              type: filter
-            - id: decode_journald_bytes
-              type: google_journald_decode_bytes
-            - id: parse_journald_priority
-              if: type(body.PRIORITY) == "string" && body.PRIORITY in ["0", "1", "2", "3", "4", "5", "6", "7"]
-              mapping:
-                debug: "7"
-                error: "3"
-                error2: "2"
-                error3: "1"
-                fatal: "0"
-                info: "6"
-                info2: "5"
-                warn: "4"
-              overwrite_text: true
-              parse_from: body.PRIORITY
-              preset: none
-              type: severity_parser
-        priority: debug
-        storage: file_storage/googlecontrolplane
     nop/googlecontrolplane: {}
     otlp/default_self_metrics:
         protocols:
@@ -267,7 +241,6 @@ service:
                 - queue_batch/default_gcp_destination_split_logs
             receivers:
                 - nop/googlecontrolplane
-                - journald/googlecontrolplane
         metrics/default_self_metrics:
             exporters:
                 - otlp_grpc/default_gcp_destination

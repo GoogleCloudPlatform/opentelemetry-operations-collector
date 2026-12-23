@@ -1,15 +1,18 @@
 # Validated GBOC sample configurations
 
-This folder has one subfolder per application. The flat configs in
-[../examples/](../examples/) cover other applications and follow different
-conventions (environment-variable parameters, no checkpoint); see
-[compatibility-and-limitations.md](../references/compatibility-and-limitations.md).
+This folder has one subfolder per application. The six checkpointed samples in
+the table below (`apache`, `elasticsearch`, `mongodb`, `mysql`, `rabbitmq`,
+`tomcat`) use `file_storage` and `CHANGE ME` lines; the six env-parameterised
+samples listed after them (`cassandra`, `couchdb`, `memcached`, `nginx`,
+`postgresql`, `redis`) use `${env:...}` parameters and `start_at: end` with no
+checkpoint (see
+[compatibility-and-limitations.md](../references/compatibility-and-limitations.md)).
 
 Each subfolder holds a self-contained Google-Built OpenTelemetry Collector
 (GBOC) configuration for one third-party application (app telemetry only — no
-default host metrics or syslog pipelines). Every sample targets the upstream
-receiver components compiled into the GBOC `v0.160.0` test build and was
-compared against the Ops Agent on a Compute Engine VM.
+default host metrics or syslog pipelines). The six samples in the table below
+target the upstream receiver components compiled into the GBOC `v0.160.0` test
+build and were compared against the Ops Agent on a Compute Engine VM.
 
 ## Summary of validation results
 
@@ -71,17 +74,36 @@ value types, monitored resources, and label sets.
     arrived, zero GBOC errors). The combined logs + hardened-unit setup has not
     been re-run end to end in this packaged form.
 
+### Env-parameterised samples
+
+These six folders use `${env:...}` parameters (see
+[collector.env.example](collector.env.example)) and `start_at: end` with no
+checkpoint; see
+[compatibility-and-limitations.md](../references/compatibility-and-limitations.md)
+for build requirements, validation status and remaining gaps:
+
+-   `cassandra/`: `cassandra-gboc-config.yaml`, `cassandra-logs-gboc-config.yaml`, `jmx-scraper-cassandra.env`, `otel-jmx-scraper-cassandra.service`
+-   `couchdb/`: `couchdb-gboc-config.yaml`
+-   `memcached/`: `memcached-gboc-config.yaml`
+-   `nginx/`: `nginx-gboc-config.yaml`
+-   `postgresql/`: `postgresql-gboc-config.yaml`
+-   `redis/`: `redis-gboc-config.yaml`
+
 ## How to use a sample
 
-1.  Copy `<app>/<app>-gboc-config.yaml` (and for JMX apps such as Tomcat, the
-    `.env` and `.service` files).
+1.  Copy `<app>/<app>-gboc-config.yaml` (and for JMX apps such as Cassandra and
+    Tomcat, the `.env` and `.service` files).
 2.  Review and update lines marked **`CHANGE ME`** (log paths, endpoints, user
     names, TLS CA paths). Leave the regexes, multiline patterns, and `transform`
     statements unchanged to preserve Ops Agent parity.
 3.  Follow the `"Before starting GBOC on the VM"` instructions in the comment
     header of the YAML file (log read permissions for user `otelcol-google`,
     `/var/lib/otelcol-google` storage directory, monitoring user credentials in
-    `/etc/otelcol-google/otelcol-google.conf` with mode `0640`).
+    `/etc/otelcol-google/otelcol-google.conf` with mode `0640`). For the six
+    env-parameterised samples, set required credentials and any overrides via
+    [collector.env.example](collector.env.example) and a systemd drop-in
+    `EnvironmentFile=` as described in
+    [deploy-and-validate.md](../references/deploy-and-validate.md).
 4.  Validate before restarting:
 
     ```bash
@@ -112,5 +134,5 @@ do not conflict:
     `samples/<app>/otel-jmx-scraper-<app>.service`
 
 Update the table above, and add the app to
-[../SKILL.md](../SKILL.md) and to the samples section of
+[../SKILL.md](../SKILL.md) and
 [compatibility-and-limitations.md](../references/compatibility-and-limitations.md).

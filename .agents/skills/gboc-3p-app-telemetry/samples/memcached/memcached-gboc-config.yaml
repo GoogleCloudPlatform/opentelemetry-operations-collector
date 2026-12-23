@@ -25,7 +25,7 @@
 # Parameters (environment variables of the collector service):
 #   GBOC_MEMCACHED_ENDPOINT  host:port (default 127.0.0.1:11211)
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 receivers:
   memcached:
     endpoint: ${env:GBOC_MEMCACHED_ENDPOINT:-127.0.0.1:11211}

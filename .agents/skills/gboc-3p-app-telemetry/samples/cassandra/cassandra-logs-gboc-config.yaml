@@ -18,7 +18,7 @@
 # multiline entries are joined with a recombine operator.
 #
 # No metrics pipeline. Cassandra and JVM metrics need the JMX scraper path in
-# cassandra-jmx.yaml.
+# cassandra-gboc-config.yaml.
 #
 # Parameters (environment variables of the collector service):
 #   GBOC_CASSANDRA_SYSTEM_LOG  default /var/log/cassandra/system*.log
@@ -27,7 +27,7 @@
 #                              Agent also reads /var/log/cassandra/gc.log.*.current;
 #                              add it as a second include entry if your JVM writes it.
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 # Log collection starts at the end of each file and keeps no checkpoint, so
 # lines written while the collector is stopped are not collected. This is the
 # behaviour that was validated; see the reference above before changing it.

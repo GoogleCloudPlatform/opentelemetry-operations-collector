@@ -41,12 +41,15 @@ and then checks the result against an Ops Agent baseline:
 4.  **Keep credentials out of configs, chat and commits.** Configs read them
     with `${env:NAME}` from a root-only environment file. Never print or commit
     that file, raw log entries, or project and instance identifiers.
-5.  **Don't change collection behaviour silently.** The configs in `examples/`
-    read logs from the end of the file and keep no checkpoint; the configs in
-    `samples/` read from the start and keep a checkpoint with `file_storage`.
-    Each is what was tested for those apps. If the user needs something else
-    (a different checkpoint setting, a different interval, extra paths), say
-    what changes and what is untested, and let them decide.
+5.  **Don't change collection behaviour silently.** Under `samples/`, the six
+    env-parameterised configs (`cassandra`, `couchdb`, `memcached`, `nginx`,
+    `postgresql`, `redis`) read logs from the end of the file and keep no
+    checkpoint; the six checkpointed configs (`apache`, `elasticsearch`,
+    `mongodb`, `mysql`, `rabbitmq`, `tomcat`) read from the start and keep a
+    checkpoint with `file_storage`. Each is what was tested for those apps. If
+    the user needs something else (a different checkpoint setting, a different
+    interval, extra paths), say what changes and what is untested, and let them
+    decide.
 6.  **Report what was observed.** Keep observations apart from assumptions, and
     leave untested cases marked untested.
 
@@ -74,16 +77,15 @@ otelcol-google components     # receivers, processors, exporters in this build
 ```
 
 The component list uses the names `file_log` and `resource_detection`; the
-spellings `filelog` and `resourcedetection` used in the examples were accepted
-by both builds that were checked. If the app's native metrics receiver is
-missing from the build, say so and stop: do not substitute another receiver or
-claim support. JMX apps do not need a receiver; see step 4.
+spellings `filelog` and `resourcedetection` used in the env-parameterised
+samples were accepted by both builds that were checked. If the app's native
+metrics receiver is missing from the build, say so and stop: do not substitute
+another receiver or claim support. JMX apps do not need a receiver; see step 4.
 
 ### 3. Build the logs pipeline
 
-Start from an example in [examples/](examples/) or a sample in
-[samples/](samples/README.md) if the app has one, and change only its
-parameters or the lines marked `CHANGE ME`. Otherwise:
+Start from a sample in [samples/](samples/README.md) if the app has one, and
+change only its parameters or the lines marked `CHANGE ME`. Otherwise:
 
 1.  Find the app and its receiver types in
     [ops-agent-references.md](references/ops-agent-references.md). If the app
@@ -99,15 +101,16 @@ parameters or the lines marked `CHANGE ME`. Otherwise:
     functions that GBOC does not have.
 4.  To match the Ops Agent's labels, empty fields, unparsed lines and
     whitespace as well, apply
-    [parity-rules.md](references/parity-rules.md). The configs in `samples/`
-    follow those rules.
+    [parity-rules.md](references/parity-rules.md) (followed by the checkpointed
+    samples).
 
 ### 4. Build the metrics pipeline
 
 -   **Native receiver:** configure it with the Ops Agent's interval (60 s by
     default) and endpoint. Compare its default metric set with the Ops Agent's
     list for the app, and disable any metric the Ops Agent does not report
-    (as [memcached.yaml](examples/memcached.yaml) does).
+    (as [memcached-gboc-config.yaml](samples/memcached/memcached-gboc-config.yaml)
+    does).
 -   **JMX apps** (Cassandra, Tomcat and others the Ops Agent collects over
     JMX): follow [jmx-metrics.md](references/jmx-metrics.md).
 
@@ -116,7 +119,7 @@ parameters or the lines marked `CHANGE ME`. Otherwise:
 -   Put paths, endpoints and credentials behind `${env:NAME:-default}` or, for
     credentials, `${env:NAME}` with no default so a missing value fails
     validation instead of starting half-configured. See
-    [collector.env.example](examples/collector.env.example).
+    [collector.env.example](samples/collector.env.example).
 -   Validate with the target binary, as the collector's user:
 
     ```bash
@@ -156,9 +159,8 @@ for changing values.
 | [references/parity-rules.md](references/parity-rules.md) | What a config needs beyond the mapping so that log entries and metrics match the Ops Agent's: labels, empty fields, unparsed lines, whitespace, multiline, metric scope. |
 | [references/jmx-metrics.md](references/jmx-metrics.md) | JMX Metric Scraper → OTLP → GBOC: pinned install, setup, security, observed behaviour. |
 | [references/deploy-and-validate.md](references/deploy-and-validate.md) | Prerequisites, staging, controlled cutover, what to compare, restoration, and the query commands. |
-| [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each example needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
-| [examples/](examples/) | Configs for Nginx, PostgreSQL, Redis, CouchDB, Memcached and Cassandra, a JMX scraper unit and environment file, and an environment-file template. |
-| [samples/](samples/README.md) | One folder per app, with configs for Apache, Elasticsearch, MongoDB, MySQL, RabbitMQ and Tomcat (with its JMX scraper unit and environment file), and the comparison results for each. |
+| [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each sample needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
+| [samples/](samples/README.md) | One folder per app for Apache, Cassandra, CouchDB, Elasticsearch, Memcached, MongoDB, MySQL, Nginx, PostgreSQL, RabbitMQ, Redis and Tomcat (including JMX scraper companion files and `collector.env.example`), with per-app validation notes. |
 
 ## Key gotchas
 
@@ -170,11 +172,10 @@ for changing values.
 -   **`httpRequest`:** build the `attributes["gcp.http_request"]` map. Cast
     `status` to an integer; keep `responseSize` a string.
 -   **Placeholder values:** apache/nginx-style parsers omit fields equal to `-`.
--   **Labels differ:** entries from the `examples/` configs carry
-    `log.file.name`, and lack the Ops Agent's
-    `compute.googleapis.com/resource_name`; their native receivers report
-    their own `instrumentation_source` and version. The `samples/` configs set
-    the Ops Agent's labels and scope instead; see
+-   **Labels differ:** entries from the env-parameterised samples carry
+    `log.file.name` and lack `compute.googleapis.com/resource_name`, and their
+    native receivers report their own `instrumentation_source` and version. The
+    checkpointed samples set the Ops Agent's labels and scope instead; see
     [parity-rules.md](references/parity-rules.md).
 -   **Operator availability:** an operator or receiver may be missing from a
     given build. `otelcol-google validate` names the unknown component.
@@ -183,14 +184,11 @@ for changing values.
 
 ## Status
 
-This skill packages work that predates it. The example configs were written by
-hand during manual Ops Agent parity tests on a single test VM. No agent runtime
-loaded or executed a skill in those tests, and none of the packaged examples
-has had a live ingestion test since they were parameterised (only config
-validation, workstation sample checks, and a local file-exporter
-receiver-output check of the Redis and PostgreSQL metric blocks). Details are
-in [compatibility-and-limitations.md](references/compatibility-and-limitations.md).
-
-The configs in `samples/` were each compared with an Ops Agent baseline on a
-test VM; the results and their limits are in
-[samples/README.md](samples/README.md).
+All configs under [samples/](samples/README.md) were built and checked manually
+on test VMs against the PR #659 build (`c9f1a1df`, `0.160.0`), not via
+end-to-end skill execution. The env-parameterised samples have not been
+live-tested since packaging (config validation plus a local file-exporter
+receiver-output check for Redis and PostgreSQL metrics only). See
+[compatibility-and-limitations.md](references/compatibility-and-limitations.md)
+and [samples/README.md](samples/README.md) for build support, per-app results
+and remaining gaps.

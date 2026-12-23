@@ -21,7 +21,7 @@ RUN go mod download
 
 COPY ./cmd ./cmd
 
-RUN CGO_ENABLED=0 GOOS=linux go build -o /distrogen ./cmd/distrogen
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /distrogen ./cmd/distrogen
 
 FROM gcr.io/distroless/static:nonroot
 

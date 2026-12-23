@@ -4,8 +4,9 @@
 translate an Ops Agent log processor into stock GBOC components. Configs built
 from those rules alone were validated against the Ops Agent for six apps. They
 parsed most lines, but no entry was identical to the Ops Agent's, and some
-entries were not parsed. The rules below close those gaps. Every validated
-sample in `../samples/` follows them.
+entries were not parsed. The rules below close those gaps. The six checkpointed
+samples in `../samples/` (`apache`, `elasticsearch`, `mongodb`, `mysql`,
+`rabbitmq` and `tomcat`) follow them.
 
 ## Logs
 

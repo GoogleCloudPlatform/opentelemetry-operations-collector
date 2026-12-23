@@ -25,7 +25,7 @@
 #   GBOC_POSTGRESQL_PASSWORD  its password     (required, no default)
 # Validation fails with "missing username" / "missing password" when the two
 # required variables are unset. Keep them in a root-only environment file
-# (see collector.env.example), never in this file.
+# (see ../collector.env.example), never in this file.
 #
 # tls.insecure is true because the validated connection is loopback-only.
 # Configure TLS before pointing the endpoint at another host.
@@ -42,7 +42,7 @@
 # postgresql.bgwriter.duration is exported as the receiver produces it: the
 # Ops Agent baseline has no points for it, so its parity is unverified.
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 # Log collection starts at the end of each file and keeps no checkpoint, so
 # lines written while the collector is stopped are not collected. This is the
 # behaviour that was validated; see the reference above before changing it.
@@ -139,7 +139,7 @@ processors:
   #             receiver's value is "schema.table", unique within a database.
   #   index     from the sources only, and inactive while the index-level
   #             metric types are switched off in the receiver above.
-  # See ../references/compatibility-and-limitations.md.
+  # See ../../references/compatibility-and-limitations.md.
   transform/postgresql_metrics:
     error_mode: ignore
     metric_statements:

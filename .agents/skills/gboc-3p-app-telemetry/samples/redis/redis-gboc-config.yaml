@@ -24,7 +24,7 @@
 #
 # tls.insecure is true because the validated connection is loopback-only.
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 # Log collection starts at the end of each file and keeps no checkpoint, so
 # lines written while the collector is stopped are not collected. This is the
 # behaviour that was validated; see the reference above before changing it.

@@ -134,10 +134,11 @@ service:
 
 The rules below were added after translating the PostgreSQL, Redis, CouchDB and
 Cassandra parsers by hand. Each one is used in a config under
-[examples/](../examples/).
+[samples/](../samples/README.md).
 
 The worked example above is an excerpt: it does not define `memory_limiter`,
-`resourcedetection` or `batch`. [nginx.yaml](../examples/nginx.yaml) is the
+`resourcedetection` or `batch`.
+[nginx-gboc-config.yaml](../samples/nginx/nginx-gboc-config.yaml) is the
 complete config, including `nginx_error` and the metrics pipeline.
 
 8.  **Named groups, every one of them**: a single leftover Ruby-style

@@ -89,11 +89,12 @@ fi
 ```
 
 Stage a root-only environment file made from
-[collector.env.example](../examples/collector.env.example) whenever the chosen
-config needs **either** required credentials (`postgresql.yaml`, `couchdb.yaml`)
-**or** any non-default `${env:...}` override—for example custom Nginx log paths
-or stub-status URL (`GBOC_NGINX_ACCESS_LOG`, `GBOC_NGINX_ERROR_LOG`,
-`GBOC_NGINX_STATUS_URL`), or custom log paths or endpoints for any other app:
+[collector.env.example](../samples/collector.env.example) whenever the chosen
+config needs **either** required credentials (`postgresql-gboc-config.yaml`,
+`couchdb-gboc-config.yaml`) **or** any non-default `${env:...}` override—for
+example custom Nginx log paths or stub-status URL (`GBOC_NGINX_ACCESS_LOG`,
+`GBOC_NGINX_ERROR_LOG`, `GBOC_NGINX_STATUS_URL`), or custom log paths or
+endpoints for any other app:
 
 ```bash
 if sudo test -e /etc/otelcol-google/3p-app.env; then
@@ -166,10 +167,11 @@ Write the drop-in **before** running `daemon-reload` and `start`, choosing the
 variant that matches your config:
 
 -   **If the config uses credentials OR any environment overrides** (required
-    for `postgresql.yaml` and `couchdb.yaml`, and whenever you override any
-    `${env:...:-default}` value—such as `GBOC_NGINX_ACCESS_LOG`,
-    `GBOC_NGINX_ERROR_LOG`, or `GBOC_NGINX_STATUS_URL` for `nginx.yaml`, or
-    custom log paths/endpoints for other apps), load the staged environment file
+    for `postgresql-gboc-config.yaml` and `couchdb-gboc-config.yaml`, and
+    whenever you override any `${env:...:-default}` value—such as
+    `GBOC_NGINX_ACCESS_LOG`, `GBOC_NGINX_ERROR_LOG`, or
+    `GBOC_NGINX_STATUS_URL` for `nginx-gboc-config.yaml`, or custom log
+    paths/endpoints for other apps), load the staged environment file
     with `EnvironmentFile=`. Without it, missing credentials stop the collector
     from starting and optional overrides are silently ignored in favour of the
     config's built-in defaults:
@@ -187,7 +189,7 @@ variant that matches your config:
 
     Keep the `EnvironmentFile=` path free of spaces and `%`. systemd, not a
     shell, reads the file;
-    [collector.env.example](../examples/collector.env.example) lists the few
+    [collector.env.example](../samples/collector.env.example) lists the few
     value shapes that need quoting. Do not put credentials or temporary
     overrides in the unit's own `/etc/otelcol-google/otelcol-google.conf`: it
     was world-readable (0644) on the validated VM.

@@ -20,7 +20,7 @@
 #   GBOC_NGINX_ERROR_LOG   error log path or glob  (default /var/log/nginx/error.log)
 #   GBOC_NGINX_STATUS_URL  stub_status URL         (default http://127.0.0.1/status)
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 # Log collection starts at the end of each file and keeps no checkpoint, so
 # lines written while the collector is stopped are not collected. This is the
 # behaviour that was validated; see the reference above before changing it.

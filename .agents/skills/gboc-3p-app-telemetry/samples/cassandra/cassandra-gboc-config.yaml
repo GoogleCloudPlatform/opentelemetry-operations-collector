@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Cassandra: logs (identical to cassandra-logs.yaml) plus Cassandra and JVM
-# metrics pushed by the standalone OpenTelemetry JMX Metric Scraper over OTLP
-# gRPC to the loopback receiver below. See ../references/jmx-metrics.md and the
-# scraper files in jmx-scraper/.
+# Cassandra: logs (identical to cassandra-logs-gboc-config.yaml) plus Cassandra
+# and JVM metrics pushed by the standalone OpenTelemetry JMX Metric Scraper over
+# OTLP gRPC to the loopback receiver below. See ../../references/jmx-metrics.md
+# and the companion scraper files in this directory.
 #
 # Parameters (environment variables of the collector service):
 #   GBOC_CASSANDRA_SYSTEM_LOG  default /var/log/cassandra/system*.log
@@ -29,7 +29,7 @@
 # The loopback OTLP receiver is unauthenticated: any local process can push
 # metrics through it. Do not bind it to a non-loopback address.
 #
-# Build support and validation status: ../references/compatibility-and-limitations.md
+# Build support and validation status: ../../references/compatibility-and-limitations.md
 # Log collection starts at the end of each file and keeps no checkpoint, so
 # lines written while the collector is stopped are not collected. This is the
 # behaviour that was validated; see the reference above before changing it.

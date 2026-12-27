@@ -27,7 +27,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	authcredentials "cloud.google.com/go/auth/credentials"
@@ -63,28 +62,12 @@ const (
 	// message: the resource type as it appears in an xdstp:// resource name.
 	xdsResourceType = "google.telemetry.xds.v1.TelemetryCollector"
 
-	// xdsPolicyTypeURL is the primary resource type this manager subscribes to.
-	// It is fixed rather than configurable: the control plane only ever serves
+	// xdsPolicyTypeURL is the one resource type this manager subscribes to. It
+	// is fixed rather than configurable: the control plane only ever serves
 	// TelemetryCollector resources, and the decoding path below is written
 	// against that schema, so a different type could be subscribed to but not
 	// usefully interpreted.
 	xdsPolicyTypeURL = "type.googleapis.com/" + xdsResourceType
-
-	// legacyXDSResourceType and legacyXDSPolicyTypeURL are the pre-graduation
-	// v1alpha1 resource type and type URL. When a control plane has not yet been
-	// updated to serve google.telemetry.xds.v1.TelemetryCollector and rejects the
-	// initial v1 subscription with InvalidArgument, the manager transparently
-	// falls back to subscribing with v1alpha1 and decodes wire-compatible
-	// v1alpha1 TelemetryCollector payloads into xdsv1.TelemetryCollector.
-	legacyXDSResourceType  = "google.telemetry.xds.v1alpha1.TelemetryCollector"
-	legacyXDSPolicyTypeURL = "type.googleapis.com/" + legacyXDSResourceType
-
-	// policyProtoPrefix and legacyPolicyProtoPrefix are the protobuf package
-	// prefixes for telemetry policy messages. Because v1 is wire-compatible with
-	// v1alpha1 (only the package name changed), protoFromAny rewrites incoming
-	// legacy v1alpha1 policy Any type URLs to v1 before unmarshaling.
-	policyProtoPrefix       = "google.telemetry.policy.v1."
-	legacyPolicyProtoPrefix = "google.telemetry.policy.v1alpha1."
 
 	// defaultCollectorResource is the collector resource name suffix in the
 	// xdstp:// subscription URI. The control plane organizes collector
@@ -289,12 +272,6 @@ type xdsPolicyManager struct {
 	lastAppliedVersion  string
 	lastAppliedRawBytes []byte
 	activeClient        *xdsclient.XDSClient
-
-	// useLegacyV1Alpha1 is set when the control plane rejects the initial v1
-	// TelemetryCollector subscription with InvalidArgument, causing subsequent
-	// stream attempts to subscribe using legacyXDSResourceType /
-	// legacyXDSPolicyTypeURL. Guarded by mu.
-	useLegacyV1Alpha1 bool
 }
 
 // NewXDSPolicyManager creates a manager for the given `xds://` URI.
@@ -636,32 +613,6 @@ func xdstpResourceName(region, project, fleetID string) string {
 		region, xdsResourceType, project, fleetID, defaultCollectorResource)
 }
 
-func (m *xdsPolicyManager) useLegacyXDS() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.useLegacyV1Alpha1
-}
-
-func (m *xdsPolicyManager) setUseLegacyXDS(v bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.useLegacyV1Alpha1 = v
-}
-
-func (m *xdsPolicyManager) activeTypeURL() string {
-	if m.useLegacyXDS() {
-		return legacyXDSPolicyTypeURL
-	}
-	return xdsPolicyTypeURL
-}
-
-func (m *xdsPolicyManager) activeResourceName() string {
-	if m.useLegacyXDS() {
-		return strings.Replace(m.resourceName, "/"+xdsResourceType+"/", "/"+legacyXDSResourceType+"/", 1)
-	}
-	return m.resourceName
-}
-
 // Start launches the background xdsclient stream and waits, briefly, for the
 // control plane to answer once.
 func (m *xdsPolicyManager) Start() error {
@@ -685,8 +636,8 @@ func (m *xdsPolicyManager) Start() error {
 		zap.String("server", m.serverAddr),
 		zap.String("fleet", m.fleetID),
 		zap.String("collector_id", m.collectorID),
-		zap.String("resource_name", m.activeResourceName()),
-		zap.String("type_url", m.activeTypeURL()),
+		zap.String("resource_name", m.resourceName),
+		zap.String("type_url", xdsPolicyTypeURL),
 	)
 
 	go func() {
@@ -895,43 +846,6 @@ func (m *xdsPolicyManager) run(ctx context.Context) {
 	metricsReporter := newOTelMetricsReporter(m.meterProvider, m.serverAddr, m.logger)
 	defer metricsReporter.close()
 
-	for {
-		fallbackErr := m.runClient(ctx, metricsReporter)
-		if fallbackErr == nil || ctx.Err() != nil {
-			return
-		}
-		// The control plane rejected our initial v1 subscription with
-		// InvalidArgument before sending any response, so it likely only
-		// recognizes the legacy v1alpha1 TelemetryCollector resource type.
-		// Fall back to v1alpha1 and reconnect immediately without backoff.
-		m.setUseLegacyXDS(true)
-		m.logger.Info("xDS control plane rejected v1 TelemetryCollector subscription with InvalidArgument; falling back to legacy v1alpha1 resource type",
-			zap.String("server", m.serverAddr),
-			zap.String("legacy_type_url", legacyXDSPolicyTypeURL),
-			zap.String("legacy_resource_name", m.activeResourceName()),
-			zap.Error(fallbackErr),
-		)
-	}
-}
-
-func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter clients.MetricsReporter) error {
-	legacyMode := m.useLegacyXDS()
-	activeTypeURL := m.activeTypeURL()
-	activeResourceName := m.activeResourceName()
-
-	fallbackCh := make(chan error, 1)
-	var (
-		fallbackOnce      sync.Once
-		fallbackTriggered atomic.Bool
-		gotResponse       atomic.Bool
-	)
-	triggerFallback := func(err error) {
-		fallbackOnce.Do(func() {
-			fallbackTriggered.Store(true)
-			fallbackCh <- err
-		})
-	}
-
 	var credsBundle credentials.Bundle
 	if m.insecure {
 		credsBundle = insecure.NewBundle()
@@ -940,31 +854,6 @@ func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter client
 			transportCreds: credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}),
 			perRPCCreds:    &TokenAuth{serverAddr: m.serverAddr},
 		}
-	}
-
-	streamInterceptor := func(sctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-		if !legacyMode && fallbackTriggered.Load() {
-			return nil, context.Canceled
-		}
-		cs, err := streamer(sctx, desc, cc, method, opts...)
-		if err != nil {
-			if !legacyMode && !gotResponse.Load() && grpcstatus.Code(err) == codes.InvalidArgument {
-				triggerFallback(err)
-			}
-			return nil, err
-		}
-		return &wireLogClientStream{
-			ClientStream: cs,
-			m:            m,
-			onResponse: func() {
-				gotResponse.Store(true)
-			},
-			onRecvErr: func(recvErr error) {
-				if !legacyMode && !gotResponse.Load() && grpcstatus.Code(recvErr) == codes.InvalidArgument {
-					triggerFallback(recvErr)
-				}
-			},
-		}, nil
 	}
 
 	tb := grpctransport.NewBuilder(map[string]grpctransport.Config{
@@ -977,7 +866,7 @@ func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter client
 						Timeout:             keepaliveTimeout,
 						PermitWithoutStream: false,
 					}),
-					grpc.WithStreamInterceptor(streamInterceptor),
+					grpc.WithStreamInterceptor(m.wireLogStreamInterceptor),
 				)
 				opts = append(opts, m.extraDialOpts...)
 				return grpc.NewClient(target, opts...)
@@ -994,10 +883,10 @@ func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter client
 	authorityName := fmt.Sprintf("telemetry-director.%s.xds.googleapis.com", m.region)
 
 	rType := xdsclient.ResourceType{
-		TypeURL:                    activeTypeURL,
+		TypeURL:                    xdsPolicyTypeURL,
 		TypeName:                   "TelemetryCollector",
 		AllResourcesRequiredInSotW: true,
-		Decoder:                    &telemetryCollectorDecoder{m: m, resourceName: activeResourceName},
+		Decoder:                    &telemetryCollectorDecoder{m: m},
 	}
 
 	cfg := xdsclient.Config{
@@ -1010,7 +899,7 @@ func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter client
 		Node:             m.buildClientNode(),
 		TransportBuilder: tb,
 		ResourceTypes: map[string]xdsclient.ResourceType{
-			activeTypeURL: rType,
+			xdsPolicyTypeURL: rType,
 		},
 		MetricsReporter: metricsReporter,
 		Logger:          newZapDepthLogger(m.logger),
@@ -1021,39 +910,26 @@ func (m *xdsPolicyManager) runClient(ctx context.Context, metricsReporter client
 	client, err := xdsclient.New(cfg)
 	if err != nil {
 		m.logger.Error("Failed to initialize xDS client", zap.Error(err))
-		return nil
+		return
 	}
 	m.setClient(client)
-	watcher := &policyResourceWatcher{
-		m:          m,
-		isFallback: fallbackTriggered.Load,
-	}
-	cancelWatch := client.WatchResource(activeTypeURL, activeResourceName, watcher)
+	cancelWatch := client.WatchResource(xdsPolicyTypeURL, m.resourceName, &policyResourceWatcher{m: m})
 	defer func() {
 		m.setClient(nil)
 		client.Close()
 		cancelWatch()
 	}()
 
-	select {
-	case <-ctx.Done():
-		return nil
-	case err := <-fallbackCh:
-		return err
-	}
+	<-ctx.Done()
 }
 
 // policyResourceWatcher implements xdsclient.ResourceWatcher.
 type policyResourceWatcher struct {
-	m          *xdsPolicyManager
-	isFallback func() bool
+	m *xdsPolicyManager
 }
 
 func (w *policyResourceWatcher) ResourceChanged(data xdsclient.ResourceData, done func()) {
 	defer done()
-	if w.isFallback != nil && w.isFallback() {
-		return
-	}
 	d, ok := data.(*policyResourceData)
 	if !ok || d == nil {
 		return
@@ -1094,9 +970,6 @@ func (w *policyResourceWatcher) ResourceError(err error, done func()) {
 	if err == nil {
 		return
 	}
-	if w.isFallback != nil && w.isFallback() {
-		return
-	}
 	// Keep Start() blocked across transient non-auth connection errors so the
 	// collector waits up to initialSyncTimeout for reconnect attempts to
 	// deliver the initial policy set. All other ResourceError notifications
@@ -1135,9 +1008,6 @@ func isAuthRejectionError(err error) bool {
 
 func (w *policyResourceWatcher) AmbientError(err error, done func()) {
 	defer done()
-	if w.isFallback != nil && w.isFallback() {
-		return
-	}
 	if err != nil {
 		w.m.logger.Warn("xDS ambient error; retaining cached policy set", zap.Error(err))
 	}
@@ -1165,22 +1035,13 @@ func (p *policyResourceData) Bytes() []byte {
 
 // telemetryCollectorDecoder implements xdsclient.Decoder.
 type telemetryCollectorDecoder struct {
-	m            *xdsPolicyManager
-	resourceName string
+	m *xdsPolicyManager
 }
 
 var _ xdsclient.Decoder = (*telemetryCollectorDecoder)(nil)
 
-func (d *telemetryCollectorDecoder) expectedResourceName() string {
-	if d.resourceName != "" {
-		return d.resourceName
-	}
-	return d.m.activeResourceName()
-}
-
 func (d *telemetryCollectorDecoder) Decode(resource *xdsclient.AnyProto, options xdsclient.DecodeOptions) (*xdsclient.DecodeResult, error) {
-	expectedName := d.expectedResourceName()
-	resourceName := expectedName
+	resourceName := d.m.resourceName
 	version := options.Version
 	rawAny := resource.ToAny()
 	if rawAny.GetTypeUrl() == "type.googleapis.com/envoy.service.discovery.v3.Resource" {
@@ -1204,7 +1065,7 @@ func (d *telemetryCollectorDecoder) Decode(resource *xdsclient.AnyProto, options
 		zap.String("type_url", rawAny.GetTypeUrl()),
 	)
 
-	if version != "" && resourceName == expectedName && version == d.m.LastAppliedVersion() {
+	if version != "" && resourceName == d.m.resourceName && version == d.m.LastAppliedVersion() {
 		d.m.logger.Debug("Re-ACKing an already applied xDS revision", zap.String("version", version))
 		return &xdsclient.DecodeResult{
 			Name: resourceName,
@@ -1378,9 +1239,7 @@ func marshalCollectorBytes(policySetRevision string, policyProtos []proto.Messag
 
 type wireLogClientStream struct {
 	grpc.ClientStream
-	m          *xdsPolicyManager
-	onResponse func()
-	onRecvErr  func(error)
+	m *xdsPolicyManager
 }
 
 func (s *wireLogClientStream) SendMsg(msg any) error {
@@ -1398,16 +1257,7 @@ func (s *wireLogClientStream) SendMsg(msg any) error {
 
 func (s *wireLogClientStream) RecvMsg(msg any) error {
 	err := s.ClientStream.RecvMsg(msg)
-	if err != nil {
-		if s.onRecvErr != nil {
-			s.onRecvErr(err)
-		}
-		return err
-	}
-	if s.onResponse != nil {
-		s.onResponse()
-	}
-	if s.m.logger != nil && s.m.logger.Core().Enabled(zapcore.DebugLevel) {
+	if err == nil && s.m.logger != nil && s.m.logger.Core().Enabled(zapcore.DebugLevel) {
 		if bp, ok := msg.(*[]byte); ok {
 			var resp discoveryv3.DiscoveryResponse
 			if uErr := proto.Unmarshal(*bp, &resp); uErr == nil {
@@ -1415,7 +1265,15 @@ func (s *wireLogClientStream) RecvMsg(msg any) error {
 			}
 		}
 	}
-	return nil
+	return err
+}
+
+func (m *xdsPolicyManager) wireLogStreamInterceptor(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	cs, err := streamer(ctx, desc, cc, method, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &wireLogClientStream{ClientStream: cs, m: m}, nil
 }
 
 func (m *xdsPolicyManager) logDiscoveryRequest(req *discoveryv3.DiscoveryRequest) {
@@ -1524,12 +1382,9 @@ func extractManifest(resp *discoveryv3.DiscoveryResponse) (xdsManifest, error) {
 	)
 
 	for i, anyRes := range resp.GetResources() {
-		// Accept both the v1 type URL and the legacy v1alpha1 type URL so the
-		// collector can decode responses from a control plane that has not yet
-		// migrated to google.telemetry.xds.v1.TelemetryCollector.
-		if anyRes.MessageIs(&xdsv1.TelemetryCollector{}) || string(anyRes.MessageName()) == legacyXDSResourceType {
+		if anyRes.MessageIs(&xdsv1.TelemetryCollector{}) {
 			collector := &xdsv1.TelemetryCollector{}
-			if err := proto.Unmarshal(anyRes.GetValue(), collector); err != nil {
+			if err := anyRes.UnmarshalTo(collector); err != nil {
 				errs = append(errs, fmt.Errorf("%w at index %d: %w", ErrXDSResourceDecode, i, err))
 				continue
 			}
@@ -1586,31 +1441,11 @@ func policiesFromCollector(collector *xdsv1.TelemetryCollector) ([]proto.Message
 }
 
 func protoFromAny(msgAny *anypb.Any) (proto.Message, error) {
-	msg, err := rewriteLegacyPolicyAny(msgAny).UnmarshalNew()
+	msg, err := msgAny.UnmarshalNew()
 	if err != nil {
 		return nil, fmt.Errorf("%w: unknown or unregistered type URL %q: %w", ErrXDSPolicyDecode, msgAny.GetTypeUrl(), err)
 	}
 	return msg, nil
-}
-
-// rewriteLegacyPolicyAny returns a copy of msgAny whose TypeUrl prefix is
-// rewritten from google.telemetry.policy.v1alpha1.<Msg> to
-// google.telemetry.policy.v1.<Msg>. Any other type URL is returned unchanged.
-func rewriteLegacyPolicyAny(msgAny *anypb.Any) *anypb.Any {
-	if msgAny == nil {
-		return nil
-	}
-	typeURL := msgAny.GetTypeUrl()
-	slash := strings.LastIndexByte(typeURL, '/')
-	prefix, fullName := typeURL[:slash+1], typeURL[slash+1:]
-	suffix, ok := strings.CutPrefix(fullName, legacyPolicyProtoPrefix)
-	if !ok || suffix == "" {
-		return msgAny
-	}
-	return &anypb.Any{
-		TypeUrl: prefix + policyProtoPrefix + suffix,
-		Value:   msgAny.GetValue(),
-	}
 }
 
 type tlsCredentialsBundle struct {

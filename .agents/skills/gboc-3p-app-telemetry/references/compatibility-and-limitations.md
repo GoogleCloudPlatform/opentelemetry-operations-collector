@@ -282,9 +282,9 @@ change it without telling the user what changes and what becomes untested.
 
 ## Configs in `samples/`
 
-The six configs under [../samples/](../samples/README.md) (Apache,
-Elasticsearch, MongoDB, MySQL, RabbitMQ and Tomcat) were written and tested
-separately from the examples above.
+The seven configs under [../samples/](../samples/README.md) (Apache,
+Elasticsearch, MongoDB, MySQL, RabbitMQ, Tomcat and Vault) were written and
+tested separately from the examples above.
 
 ### Build each sample needs
 
@@ -296,10 +296,12 @@ separately from the examples above.
 | `mysql/mysql-gboc-config.yaml` | `mysql` | Config validates; live test | Not run; `mysql` is not in that list |
 | `rabbitmq/rabbitmq-gboc-config.yaml` | `rabbitmq` | Config validates; live test | Not run; `rabbitmq` is not in that list |
 | `tomcat/tomcat-gboc-config.yaml` | none (`otlp`) | Config validates; live test of an earlier version | Not run |
+| `vault/vault-gboc-config.yaml` | `prometheus` | Config validates; local metric check and live run (time-series reads blocked) | Not run (`prometheus` is in the master spec) |
 
-The samples also use the `file_storage` extension and, for Tomcat, the
-`metrics_transform` processor. Config validation was run on a workstation with
-the PR #659 binary, with a placeholder value for the password variable.
+The samples also use the `file_storage` extension and, for Tomcat and Vault,
+the `metrics_transform` processor. Config validation was run on a workstation
+with the PR #659 binary (and on the test VM as `otelcol-google` for Vault),
+with a placeholder value for credential environment variables.
 
 ### What the live tests covered
 
@@ -317,6 +319,21 @@ metrics only, with scraper 1.63.0-alpha; see [jmx-metrics.md](jmx-metrics.md).
 The sample header installs v1.63.0 with the same checksum check as
 [jmx-metrics.md](jmx-metrics.md).
 
+For Vault (`2.2.3` on Debian 12, Ops Agent `2.73.0~debian12`, GBOC `v0.160.0`),
+testing required Prometheus telemetry with `disable_hostname = true`, a scoped
+read-only `sys/metrics` token via `${env:VAULT_TOKEN}` in a restricted
+`EnvironmentFile=`, and `otelcol-google` read access to the JSON audit log.
+Live validation delivered `58 / 58` `vault_audit` entries without observed loss
+or duplication (`58 / 58` paired replay metadata matches; `50 / 58` identical
+payloads and `8 / 58` KV v2 responses retaining explicit JSON `null` fields
+omitted by the Ops Agent), verified all `8` observed metric types locally via a
+`file` exporter, and completed `5` 60-second live scrapes with `0` collector or
+exporter errors across the same `8` Cloud Monitoring descriptors (with
+`vault.core.leader.duration` and `vault.token.revoke.time` updated to unit `ms`
+versus unset in the Ops Agent; `vault.memory.usage` remains unset for both).
+Cloud Monitoring time-series parity remains unverified because read access is
+blocked.
+
 ### How the samples differ from the examples
 
 | Area | `examples/` | `samples/` |
@@ -326,7 +343,7 @@ The sample header installs v1.63.0 with the same checksum check as
 | Log labels | `log.file.name`; no `compute.googleapis.com/resource_name` | `compute.googleapis.com/resource_name` and `logging.googleapis.com/instrumentation_source` set as the Ops Agent does; no file-name label |
 | Metric instrumentation labels (native receivers) | The receiver's own scope name and the collector version | `agent.googleapis.com/<app>`, version `1.0`, set by a scope transform |
 | Parameters | `${env:NAME:-default}` variables | Fixed values on lines marked `CHANGE ME` |
-| Credentials | `${env:NAME}` from a root-only environment file named in a systemd drop-in | `${env:<APP>_PASSWORD}` from `/etc/otelcol-google/otelcol-google.conf` (mode 0640, group `otelcol-google`) |
+| Credentials | `${env:NAME}` from a root-only environment file named in a systemd drop-in | `${env:<APP>_PASSWORD}` from `/etc/otelcol-google/otelcol-google.conf` (mode 0640, group `otelcol-google`), or `${env:VAULT_TOKEN}` from a restricted `EnvironmentFile=` / `otelcol-google.conf` for Vault |
 
 ### Not tested for the samples
 
@@ -335,3 +352,7 @@ The sample header installs v1.63.0 with the same checksum check as
 -   MariaDB log formats with the MySQL sample; MySQL replication metrics.
 -   Clusters, more than one VM per app, load above idle.
 -   Two or more samples merged into one config.
+-   For Vault: Cloud Monitoring time-series parity (read access blocked),
+    `vault.token.renew.time`, external storage-backend metrics
+    (`vault.storage.operation.*`, untested on local `file` storage), TLS
+    scraping, and malformed or multiline audit records.

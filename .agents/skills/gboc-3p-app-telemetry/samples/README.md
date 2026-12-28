@@ -25,6 +25,7 @@ value types, monitored resources, and label sets.
 | MySQL | MySQL `8.0.46` / Ubuntu 24.04 | `2.73.0~ubuntu24.04` | `mysql_error`, `mysql_general`, `mysql_slow` | `289 / 303`<sup>3</sup> | `18 / 18` (`mysql.*`)<sup>4</sup> | `mysql/` |
 | RabbitMQ | RabbitMQ `3.10.8` / Debian 12 | `2.73.0~debian12` | `rabbitmq` | `814 / 814`<sup>5</sup> | `2 / 2` (`rabbitmq.*`) | `rabbitmq/` |
 | Tomcat | Tomcat `10.1.60`, OpenJDK `17.0.21.1` / Debian 12 | `2.73.0~debian12` | `tomcat_system`, `tomcat_access` | `119 / 119`<sup>6</sup> | `23 / 23` (`7 tomcat.*`, `16 jvm.*`)<sup>7</sup> | `tomcat/` |
+| Vault | Vault `2.2.3` / Debian 12 | `2.73.0~debian12` | `vault_audit` | `50 / 58`<sup>8</sup> | `8 / 8` local & descriptors; time-series unverified<sup>9</sup> (`vault.*`) | `vault/` |
 
 ### Notes
 
@@ -70,6 +71,33 @@ value types, monitored resources, and label sets.
     hardened unit were checked separately on metrics with `1.63.0-alpha` (`23/23`
     arrived, zero GBOC errors). The combined logs + hardened-unit setup has not
     been re-run end to end in this packaged form.
+8.  **Vault logs (`50 / 58` paired; `58 / 58` live delivery):** Tested on
+    Vault `2.2.3` with GBOC `v0.160.0` using a JSON file audit device readable
+    by `otelcol-google` (for example a setgid `vault:otelcol-google` `2750`
+    directory with audit `mode=0640`, or POSIX ACLs). All `58 / 58` live-window
+    audit records were delivered without observed loss or duplication. On the
+    paired replay of the `58` Ops Agent baseline lines, metadata (`logName`,
+    `timestamp`, `severity`, `resource`, `labels`) matched for all `58` and
+    `50` payloads matched identically; the remaining `8` KV v2 responses
+    retained explicit JSON `null` fields (`custom_metadata: null`) that the Ops
+    Agent omits. Malformed and multiline audit records were not tested.
+9.  **Vault metrics (`8 / 8` local output & descriptors; Cloud Monitoring
+    time-series unverified):** Requires Vault Prometheus telemetry with
+    hostname prefixes disabled (`prometheus_retention_time`,
+    `disable_hostname = true`) and a scoped read-only Bearer token granting
+    only `read` on `sys/metrics` via `${env:VAULT_TOKEN}` from a restricted
+    environment file. A local `file`-exporter check verified the `8` observed
+    `vault.*` metric types, scalar types, labels, and
+    `agent.googleapis.com/vault` scope, and the live run completed `5`
+    60-second scrapes with `0` collector or exporter errors across the same `8`
+    Cloud Monitoring descriptors. GBOC sets unit `ms` on
+    `vault.core.leader.duration` and `vault.token.revoke.time` (updating those
+    descriptor units from unset, where the Ops Agent passes the metric name as
+    the unit); `vault.memory.usage` remains unset for both. Cloud Monitoring
+    time-series parity remains unverified because read access is blocked.
+    `vault.token.renew.time`, external storage-backend metrics
+    (`vault.storage.operation.*`, untested on local `file` storage), and TLS
+    scraping remain untested.
 
 ## How to use a sample
 
@@ -98,7 +126,7 @@ To run one sample alongside other pipelines in `/etc/otelcol-google/config.yaml`
 keep a single copy of the shared blocks (`file_storage`, `memory_limiter`,
 `resource_detection`, `batch`, `googlecloud`). Note that `apache` and `mysql`
 store `file_storage` directly in `/var/lib/otelcol-google`, while `elasticsearch`,
-`mongodb`, `rabbitmq`, and `tomcat` use per-app subdirectories under
+`mongodb`, `rabbitmq`, `tomcat`, and `vault` use per-app subdirectories under
 `/var/lib/otelcol-google/<app>`. Validate the merged configuration on a test VM.
 
 ## Adding a new application

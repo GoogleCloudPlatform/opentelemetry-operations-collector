@@ -1,0 +1,271 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# HashiCorp Vault -> Google Cloud with GBOC (otelcol-google)
+#
+# Collects ONLY Vault telemetry, matching the Ops Agent's Vault receivers
+# (logging: vault_audit, metrics: vault via Prometheus):
+#   Logs    -> Cloud Logging:    vault_audit
+#   Metrics -> Cloud Monitoring: workload.googleapis.com/vault.*
+# Lines marked "CHANGE ME" are the ones you may need to edit for your VM.
+#
+# Before starting GBOC on the VM:
+#   1. Vault must expose Prometheus metrics with hostname prefixes disabled
+#      (in vault.hcl: telemetry { prometheus_retention_time = "24h" disable_hostname = true })
+#      and have a JSON file audit device enabled (for example /var/log/vault/audit.log).
+#   2. GBOC runs as user "otelcol-google" (not root like the Ops Agent). Give
+#      otelcol-google read access to the Vault audit log directory and file
+#      (for example a setgid vault:otelcol-google 2750 log directory with audit
+#      mode=0640, or POSIX ACLs including a default ACL).
+#   3. Create a scoped read-only Vault token bound ONLY to a policy granting
+#      `read` on `sys/metrics` (never use the root token). Supply it via the
+#      VAULT_TOKEN environment variable in a restricted environment file (mode
+#      0600 loaded by systemd EnvironmentFile=, or /etc/otelcol-google/otelcol-google.conf
+#      with mode 0640 and group otelcol-google). Never commit tokens.
+#   4. Create the directory where GBOC remembers its progress:
+#        sudo install -d -o otelcol-google -g otelcol-google /var/lib/otelcol-google
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol-google/vault
+    create_directory: true
+
+receivers:
+  # ---------------------------------------------------------------- Logs ----
+  file_log/vault_audit:
+    include:                            # CHANGE ME if your Vault file audit device writes elsewhere
+      - /var/log/vault/audit.log
+    start_at: beginning
+    storage: file_storage
+    include_file_name: false            # the Ops Agent does not add a file-name label
+    preserve_leading_whitespaces: true  # keep lines as written (like the Ops Agent)
+    preserve_trailing_whitespaces: true
+    multiline:                          # join multi-line JSON entries (same start rule as the Ops Agent)
+      line_start_pattern: '^\{'
+    operators:
+      - type: router
+        routes:
+          - output: vault_audit_json_parser
+            expr: 'body matches "^\\s*\\{"'
+        default: vault_audit_unparsed
+      - type: json_parser
+        id: vault_audit_json_parser
+        parse_from: body
+        parse_to: body
+        on_error: send_quiet
+        timestamp:
+          parse_from: body.time
+          layout: '%Y-%m-%dT%H:%M:%S.%L%z'
+        output: vault_audit_unparsed
+      - type: move                      # a line that is not JSON: keep its text in jsonPayload.message
+        id: vault_audit_unparsed
+        if: 'type(body) == "string"'
+        from: body
+        to: body.message
+
+  # ------------------------------------------------------------- Metrics ----
+  prometheus/vault:
+    config:
+      scrape_configs:
+        - job_name: vault
+          scrape_interval: 60s
+          metrics_path: /v1/sys/metrics # CHANGE ME if Vault metrics path differs
+          scheme: http                  # CHANGE ME to https (and configure tls_config) if Vault uses TLS
+          static_configs:
+            - targets:
+                - 127.0.0.1:8200        # CHANGE ME to your Vault API host:port
+          authorization:
+            type: Bearer
+            credentials: ${env:VAULT_TOKEN}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 65
+    spike_limit_percentage: 20
+
+  resource_detection:
+    detectors: [system, gcp]            # system: OS hostname (as the Ops Agent), gcp: this VM
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        os.type: {enabled: false}
+
+  batch: {}
+
+  transform/vault_audit:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions: [IsMap(body)]
+        statements:
+          - delete_key(body, "time") where time_unix_nano > 0
+      - context: log                    # every line, parsed or not
+        statements:
+          - set(attributes["gcp.log_name"], "vault_audit")
+          - set(attributes["logging.googleapis.com/instrumentation_source"], "agent.googleapis.com/vault_audit")
+          - set(attributes["compute.googleapis.com/resource_name"], resource.attributes["host.name"]) where resource.attributes["host.name"] != nil
+
+  # Reproduces the Ops Agent's Vault Prometheus metric transforms (apps/vault.go):
+  #   - External storage summary metrics (15 backends x 4 operations); untested with local file storage
+  #   - Summary-to-sum transforms for revoke, renew, and leadership-lost durations
+  #   - Direct renames, units, descriptions, and agent.googleapis.com/vault scope
+  transform/vault_metrics:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        statements:
+          # External storage backend operations (untested on local file storage)
+          - convert_summary_count_val_to_sum("cumulative", true) where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_(delete|get|list|put)$")
+          - convert_summary_sum_val_to_sum("cumulative", true) where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_(delete|get|list|put)$")
+          - set(attributes["storage"], ExtractPatterns(metric.name, "^vault_(?P<storage>azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_(delete|get|list|put)_(count|sum)$")["storage"]) where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_(delete|get|list|put)_(count|sum)$")
+          - set(metric.name, "vault.storage.operation.delete.time") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_delete_sum$")
+          - set(metric.unit, "ms") where metric.name == "vault.storage.operation.delete.time"
+          - set(metric.description, "The duration of delete operations executed against the storage backend.") where metric.name == "vault.storage.operation.delete.time"
+          - set(metric.name, "vault.storage.operation.delete.count") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_delete_count$")
+          - set(metric.unit, "{operations}") where metric.name == "vault.storage.operation.delete.count"
+          - set(metric.description, "The amount of delete operations executed against the storage backend.") where metric.name == "vault.storage.operation.delete.count"
+          - set(metric.name, "vault.storage.operation.get.time") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_get_sum$")
+          - set(metric.unit, "ms") where metric.name == "vault.storage.operation.get.time"
+          - set(metric.description, "The duration of get operations executed against the storage backend.") where metric.name == "vault.storage.operation.get.time"
+          - set(metric.name, "vault.storage.operation.get.count") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_get_count$")
+          - set(metric.unit, "{operations}") where metric.name == "vault.storage.operation.get.count"
+          - set(metric.description, "The amount of get operations executed against the storage backend.") where metric.name == "vault.storage.operation.get.count"
+          - set(metric.name, "vault.storage.operation.list.time") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_list_sum$")
+          - set(metric.unit, "ms") where metric.name == "vault.storage.operation.list.time"
+          - set(metric.description, "The duration of list operations executed against the storage backend.") where metric.name == "vault.storage.operation.list.time"
+          - set(metric.name, "vault.storage.operation.list.count") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_list_count$")
+          - set(metric.unit, "{operations}") where metric.name == "vault.storage.operation.list.count"
+          - set(metric.description, "The amount of list operations executed against the storage backend.") where metric.name == "vault.storage.operation.list.count"
+          - set(metric.name, "vault.storage.operation.put.time") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_put_sum$")
+          - set(metric.unit, "ms") where metric.name == "vault.storage.operation.put.time"
+          - set(metric.description, "The duration of put operations executed against the storage backend.") where metric.name == "vault.storage.operation.put.time"
+          - set(metric.name, "vault.storage.operation.put.count") where IsMatch(metric.name, "^vault_(azure|cassandra|cockroachdb|consul|couchdb|dynamodb|etcd|gcs|mssql|mysql|postgres|s3|spanner|swift|zookeeper)_put_count$")
+          - set(metric.unit, "{operations}") where metric.name == "vault.storage.operation.put.count"
+          - set(metric.description, "The amount of put operations executed against the storage backend.") where metric.name == "vault.storage.operation.put.count"
+          # Summary-sum metrics
+          - convert_summary_sum_val_to_sum("cumulative", true) where metric.name == "vault_expire_revoke"
+          - set(metric.name, "vault.token.revoke.time") where metric.name == "vault_expire_revoke_sum"
+          - set(metric.unit, "ms") where metric.name == "vault.token.revoke.time"
+          - set(metric.description, "The average time taken to revoke a token.") where metric.name == "vault.token.revoke.time"
+          - convert_summary_sum_val_to_sum("cumulative", true) where metric.name == "vault_expire_renew"
+          - set(metric.name, "vault.token.renew.time") where metric.name == "vault_expire_renew_sum"
+          - set(metric.unit, "ms") where metric.name == "vault.token.renew.time"
+          - set(metric.description, "The average time taken to renew a token.") where metric.name == "vault.token.renew.time"
+          - convert_summary_sum_val_to_sum("cumulative", false) where metric.name == "vault_core_leadership_lost"
+          - set(metric.name, "vault.core.leader.duration") where metric.name == "vault_core_leadership_lost_sum"
+          - set(metric.unit, "ms") where metric.name == "vault.core.leader.duration"
+          - set(metric.description, "The amount of time a core was the leader in high availability mode.") where metric.name == "vault.core.leader.duration"
+          # Direct metric renames
+          - set(metric.name, "vault.core.request.count") where metric.name == "vault_core_in_flight_requests"
+          - set(metric.description, "The number of requests handled by the Vault core.") where metric.name == "vault.core.request.count"
+          - set(metric.unit, "{requests}") where metric.name == "vault.core.request.count"
+          - set(metric.name, "vault.token.lease.count") where metric.name == "vault_expire_num_leases"
+          - set(metric.description, "The number of tokens that are leased for eventual expiration.") where metric.name == "vault.token.lease.count"
+          - set(metric.unit, "{tokens}") where metric.name == "vault.token.lease.count"
+          - set(metric.name, "vault.audit.request.failed") where metric.name == "vault_audit_log_request_failure"
+          - set(metric.description, "The number of audit log requests that have failed.") where metric.name == "vault.audit.request.failed"
+          - set(metric.unit, "{requests}") where metric.name == "vault.audit.request.failed"
+          - set(metric.name, "vault.audit.response.failed") where metric.name == "vault_audit_log_response_failure"
+          - set(metric.description, "The number of audit log responses that have failed.") where metric.name == "vault.audit.response.failed"
+          - set(metric.unit, "{responses}") where metric.name == "vault.audit.response.failed"
+          - set(metric.name, "vault.memory.usage") where metric.name == "vault_runtime_sys_bytes"
+          - set(metric.description, "The amount of memory used by Vault.") where metric.name == "vault.memory.usage"
+          - set(metric.unit, "bytes") where metric.name == "vault.memory.usage"
+          - set(metric.name, "vault.token.count") where metric.name == "vault_token_count"
+          - set(metric.description, "The number of tokens created.") where metric.name == "vault.token.count"
+          - set(metric.unit, "{tokens}") where metric.name == "vault.token.count"
+      - context: scope
+        statements:
+          - set(name, "agent.googleapis.com/vault")
+          - set(version, "1.0")
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "service.instance.id")
+          - delete_key(attributes, "service.namespace")
+          - delete_key(attributes, "service.version")
+
+  filter/vault_metrics:
+    error_mode: ignore
+    metrics:
+      metric:
+        - >-
+          metric.name != "vault.storage.operation.delete.time" and
+          metric.name != "vault.storage.operation.delete.count" and
+          metric.name != "vault.storage.operation.get.time" and
+          metric.name != "vault.storage.operation.get.count" and
+          metric.name != "vault.storage.operation.list.time" and
+          metric.name != "vault.storage.operation.list.count" and
+          metric.name != "vault.storage.operation.put.time" and
+          metric.name != "vault.storage.operation.put.count" and
+          metric.name != "vault.core.request.count" and
+          metric.name != "vault.token.lease.count" and
+          metric.name != "vault.audit.request.failed" and
+          metric.name != "vault.audit.response.failed" and
+          metric.name != "vault.memory.usage" and
+          metric.name != "vault.token.count" and
+          metric.name != "vault.token.revoke.time" and
+          metric.name != "vault.token.renew.time" and
+          metric.name != "vault.core.leader.duration"
+
+  metrics_transform/vault_metrics:
+    transforms:
+      - include: vault.audit.response.failed
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: vault.audit.request.failed
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: vault.token.lease.count
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: vault.token.count
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+      - include: vault.core.request.count
+        action: update
+        operations:
+          - action: toggle_scalar_data_type
+
+  metric_start_time/vault_metrics:
+    strategy: subtract_initial_point
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: vault_audit
+    metric:
+      prefix: workload.googleapis.com
+      instrumentation_library_labels: true   # adds instrumentation_source/version labels, like the Ops Agent
+      service_resource_labels: true
+      skip_create_descriptor: true
+    sending_queue:
+      storage: file_storage
+
+service:
+  extensions: [file_storage]
+  pipelines:
+    logs/vault_audit:
+      receivers: [file_log/vault_audit]
+      processors: [memory_limiter, resource_detection, transform/vault_audit, batch]
+      exporters: [googlecloud]
+    metrics/vault:
+      receivers: [prometheus/vault]
+      processors: [memory_limiter, transform/vault_metrics, filter/vault_metrics, metrics_transform/vault_metrics, metric_start_time/vault_metrics, resource_detection, batch]
+      exporters: [googlecloud]

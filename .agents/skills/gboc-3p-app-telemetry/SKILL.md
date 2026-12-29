@@ -6,7 +6,7 @@ description: >-
   in the same shape as the Ops Agent, and validates the result against an Ops
   Agent baseline. Use when asked to migrate, reproduce or compare Ops Agent
   third-party app telemetry with GBOC, for example nginx, postgresql, redis,
-  couchdb, memcached, apache, mysql, mongodb, elasticsearch, rabbitmq,
+  couchdb, memcached, apache, mysql, mongodb, elasticsearch, rabbitmq, vault,
   cassandra, tomcat or another JMX application. Don't use for log formats the
   Ops Agent has no parser for, or for Kubernetes deployments.
 ---
@@ -158,7 +158,7 @@ for changing values.
 | [references/deploy-and-validate.md](references/deploy-and-validate.md) | Prerequisites, staging, controlled cutover, what to compare, restoration, and the query commands. |
 | [references/compatibility-and-limitations.md](references/compatibility-and-limitations.md) | Which build each example needs, what was tested and how, known differences, restart and checkpoint limits, untested cases. |
 | [examples/](examples/) | Configs for Nginx, PostgreSQL, Redis, CouchDB, Memcached and Cassandra, a JMX scraper unit and environment file, and an environment-file template. |
-| [samples/](samples/README.md) | One folder per app, with configs for Apache, Elasticsearch, MongoDB, MySQL, RabbitMQ and Tomcat (with its JMX scraper unit and environment file), and the comparison results for each. |
+| [samples/](samples/README.md) | One folder per app, with configs for Apache, Elasticsearch, MongoDB, MySQL, RabbitMQ, Tomcat (with its JMX scraper unit and environment file) and Vault, and the comparison results for each. |
 
 ## Key gotchas
 

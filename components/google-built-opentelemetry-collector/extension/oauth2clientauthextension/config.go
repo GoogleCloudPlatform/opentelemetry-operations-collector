@@ -43,7 +43,7 @@ type Config struct {
 	// ************ STS Token Exchange Authentication specific fields **************************
 
 	// A security token that represents the identity of the party on behalf of whom the request is being made.
-	SubjectToken string `mapstructure:"subject_token"`
+	SubjectToken configopaque.String `mapstructure:"subject_token"`
 
 	// SubjectTokenFile is the file path to read the SubjectToken from.
 	SubjectTokenFile string `mapstructure:"subject_token_file"`

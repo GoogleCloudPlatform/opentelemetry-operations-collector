@@ -42,7 +42,7 @@ func newStsTokenSource(config *Config, transport http.RoundTripper) (oauth2.Toke
 
 // Token reads subject token and exchanges for STS token
 func (ts stsTokenSource) Token() (*oauth2.Token, error) {
-	subjectToken, err := getActualValue(ts.config.SubjectToken, ts.config.SubjectTokenFile)
+	subjectToken, err := getActualValue(string(ts.config.SubjectToken), ts.config.SubjectTokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read security token from file: %v", err)
 	}

@@ -463,12 +463,14 @@ func (c *Config) buildJMXConfig() (string, error) {
 		safeKey = strings.ReplaceAll(safeKey, " ", "")
 		safeKey = strings.ReplaceAll(safeKey, "\t", "")
 		safeKey = strings.ReplaceAll(safeKey, "\n", "")
+		safeKey = strings.ReplaceAll(safeKey, "\r", "")
 
 		// Unneeded escape tokens will be removed by the properties file loader, so it should be pre-escaped to ensure
 		// the values provided reach the metrics gatherer as provided. Also in case a user attempts to provide multiline
 		// values for one of the available fields, we need to escape the newlines
 		safeValue := strings.ReplaceAll(v, "\\", "\\\\")
 		safeValue = strings.ReplaceAll(safeValue, "\n", "\\n")
+		safeValue = strings.ReplaceAll(safeValue, "\r", "\\r")
 		content = append(content, fmt.Sprintf("%s = %s", safeKey, safeValue))
 	}
 	sort.Strings(content)
